@@ -4,15 +4,31 @@ The verifier keeps the project's strict typed gate
 (``scripts/training/math_verify_v3_strict_worker.check``) but runs it in a
 persistent ``spawn`` process pool, so a hung or crashing Math-Verify call is
 isolated and timed out without paying a Python start-up per completion (the
-legacy entry spawned one subprocess per call). Normalisation only removes
-presentation (``x = 4`` -> ``4``, trailing units, ``$`` wrappers); it never
-changes a value, and no numeric tolerance is added for training (D4).
+legacy entry spawned one subprocess per call).
+
+Normalisation strips outer delimiters (``$...$``, ``\\(...\\)``), leading
+approximation markers (``\\approx``, ``≈``), simple leading variable
+assignments (``var = expr`` -> ``expr``), degree symbols, and trailing units.
+It does not add numeric rounding tolerance in this layer (D4); callers on
+tasks where variable identity, units, or exact-vs-approximate distinction
+affect grading should note these permissive stripping rules.
 """
 import concurrent.futures as cf
 import multiprocessing as mp
 import re
+import time
 
 VERSION = "answer-verifier-v1-20261109"
+INFRA_ERROR_STATUSES = frozenset({
+    "verifier_timeout",
+    "verifier_crashed",
+    "verifier_cancelled",
+    "verifier_init_failed",
+})
+
+
+class VerifierPoolError(RuntimeError):
+    """Raised when the verifier process pool cannot be initialized or its timed-out workers cannot be reaped."""
 _ASSIGN = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*([^=]+)$")
 _UNITS = re.compile(
     r"(?:\s*(?:\\,|\\ |~)?\s*(?:\\text\{\s*)?(?:cm|mm|km|m|in\.?|inch(?:es)?|ft|feet|yd|yards?|units?|"
@@ -58,59 +74,189 @@ def _warm():
     import math_verify  # noqa: F401
 
 
-class AnswerVerifier:
-    """Process-isolated Math-Verify with per-call timeout and automatic pool restart."""
+def _probe_ready():
+    return True
 
-    def __init__(self, workers=4, timeout=10.0):
-        self.workers, self.timeout = workers, timeout
+
+class AnswerVerifier:
+    """Process-isolated Math-Verify with bounded batch deadline, real worker reaping, and pool restart."""
+
+    def __init__(self, workers=4, timeout=10.0, batch_timeout=None, worker_fn=None, initializer=None,
+                 init_timeout=30.0):
+        self.workers = int(workers)
+        self.timeout = float(timeout)
+        self.batch_timeout = None if batch_timeout is None else float(batch_timeout)
+        self.init_timeout = float(init_timeout)
+        self._worker_fn = worker_fn or _check
+        self._initializer = initializer if initializer is not None else (_warm if self._worker_fn is _check else None)
         self._pool = None
         self.restarts = 0
 
     def _ensure(self):
         if self._pool is None:
-            self._pool = cf.ProcessPoolExecutor(max_workers=self.workers, mp_context=mp.get_context("spawn"),
-                                                initializer=_warm)
+            pool = None
+            try:
+                pool = cf.ProcessPoolExecutor(
+                    max_workers=self.workers,
+                    mp_context=mp.get_context("spawn"),
+                    initializer=self._initializer,
+                )
+                # Explicitly verify worker startup & initializer completion before accepting grading work.
+                ready_fut = pool.submit(_probe_ready)
+                ready_fut.result(timeout=self.init_timeout)
+                self._pool = pool
+            except Exception as exc:
+                self._pool = None
+                if pool is not None:
+                    try:
+                        self._reap_pool(pool, kill_workers=True)
+                    except Exception:
+                        pass
+                raise VerifierPoolError(f"failed to initialize verifier pool: {type(exc).__name__}: {exc}") from exc
         return self._pool
 
-    def _restart(self):
-        if self._pool is not None:
-            self._pool.shutdown(wait=False, cancel_futures=True)
+    def _reap_pool(self, pool, kill_workers=False):
+        procs = list((getattr(pool, "_processes", None) or {}).values())
+        try:
+            pool.shutdown(wait=not kill_workers, cancel_futures=True)
+        except Exception:
+            pass
+        if kill_workers:
+            for proc in procs:
+                if proc.is_alive():
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+            deadline = time.monotonic() + 2.0
+            for proc in procs:
+                rem = max(0.0, deadline - time.monotonic())
+                if proc.is_alive():
+                    proc.join(timeout=rem)
+            for proc in procs:
+                if proc.is_alive():
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            kill_deadline = time.monotonic() + 2.0
+            for proc in procs:
+                rem = max(0.0, kill_deadline - time.monotonic())
+                if proc.is_alive():
+                    proc.join(timeout=rem)
+            still_alive = [proc.pid for proc in procs if proc.is_alive()]
+            if still_alive:
+                raise VerifierPoolError(f"failed to reap timed-out verifier workers: {still_alive}")
+
+    def _restart(self, kill_workers=True):
+        pool = self._pool
         self._pool = None
         self.restarts += 1
+        if pool is not None:
+            self._reap_pool(pool, kill_workers=kill_workers)
 
     def verify_many(self, answers, references):
         if len(answers) != len(references):
             raise ValueError("answers/references length mismatch")
         results = [None] * len(answers)
-        pending = []
-        pool = self._ensure()
+        pending = {}
+        submitted_order = []
         for i, (answer, reference) in enumerate(zip(answers, references)):
             if answer is None or not str(answer).strip():
-                results[i] = {"correct": False, "status": "no_answer"}
+                results[i] = {
+                    "correct": False,
+                    "infra_error": False,
+                    "status": "no_answer",
+                    "normalized_answer": "",
+                    "verifier": VERSION,
+                }
                 continue
+            pool = self._ensure()
             normalized = normalize_answer(str(answer))
             payload = {"output": _wrap(normalized), "reference": str(reference)}
-            pending.append((i, normalized, pool.submit(_check, payload)))
-        broken = False
-        for i, normalized, future in pending:
             try:
-                result = future.result(timeout=self.timeout)
-            except cf.TimeoutError:
-                result, broken = {"correct": False, "status": "verifier_timeout"}, True
-            except cf.process.BrokenProcessPool:
-                result, broken = {"correct": False, "status": "verifier_crashed"}, True
-            result = dict(result)
+                fut = pool.submit(self._worker_fn, payload)
+            except Exception as exc:
+                try:
+                    self._restart(kill_workers=True)
+                    pool = self._ensure()
+                    fut = pool.submit(self._worker_fn, payload)
+                except VerifierPoolError:
+                    raise
+                except Exception as retry_exc:
+                    raise VerifierPoolError(
+                        f"verifier pool submission failed after restart: {type(retry_exc).__name__}: {retry_exc}"
+                    ) from (retry_exc or exc)
+            pending[fut] = (i, normalized)
+            submitted_order.append(fut)
+
+        if not pending:
+            return results
+
+        batch_budget = self.batch_timeout if self.batch_timeout is not None else self.timeout
+        done, not_done = cf.wait(pending.keys(), timeout=batch_budget)
+
+        broken = False
+        pool_crashed = False
+        for fut in done:
+            i, normalized = pending[fut]
+            try:
+                result = dict(fut.result(timeout=0))
+                status = str(result.get("status", "ok"))
+                infra = bool(result.get("infra_error")) or status in INFRA_ERROR_STATUSES
+                result["infra_error"] = infra
+                result["correct"] = None if infra else bool(result.get("correct"))
+            except cf.process.BrokenProcessPool as exc:
+                pool_crashed = True
+                broken = True
+                result = {
+                    "correct": None,
+                    "infra_error": True,
+                    "status": "verifier_crashed",
+                    "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+                }
+            except Exception as exc:
+                result = {
+                    "correct": None,
+                    "infra_error": True,
+                    "status": "verifier_crashed",
+                    "error": f"{type(exc).__name__}: {str(exc)[:120]}",
+                }
+                broken = True
             result["normalized_answer"] = normalized
             result["verifier"] = VERSION
             results[i] = result
+
+        if not_done:
+            broken = True
+            for fut in submitted_order:
+                if fut not in not_done:
+                    continue
+                i, normalized = pending[fut]
+                cancelled_before_start = fut.cancel()
+                if pool_crashed:
+                    status = "verifier_cancelled"
+                else:
+                    status = "verifier_cancelled" if cancelled_before_start else "verifier_timeout"
+                results[i] = {
+                    "correct": None,
+                    "infra_error": True,
+                    "status": status,
+                    "normalized_answer": normalized,
+                    "verifier": VERSION,
+                }
+
         if broken:
-            self._restart()
+            # Reap the broken pool (raises VerifierPoolError only if workers cannot be reaped);
+            # preserve completed verdicts and per-item crash/timeout statuses for callers.
+            self._restart(kill_workers=True)
         return results
 
     def close(self):
-        if self._pool is not None:
-            self._pool.shutdown(wait=True, cancel_futures=True)
-            self._pool = None
+        pool = self._pool
+        self._pool = None
+        if pool is not None:
+            self._reap_pool(pool, kill_workers=False)
 
 
-__all__ = ["AnswerVerifier", "VERSION", "normalize_answer"]
+__all__ = ["AnswerVerifier", "INFRA_ERROR_STATUSES", "VERSION", "VerifierPoolError", "normalize_answer"]

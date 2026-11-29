@@ -27,8 +27,10 @@ def question_forms(record):
     return {field:norm(data[field]).rstrip('.') for field in ['problem_text','compact_text','annotat_text'] if data.get(field)}
 
 def image_hash(data):
-    image = Image.open(io.BytesIO(data)).convert('RGB')
-    return digest(str(image.size).encode()+b'\0'+image.tobytes())
+    from src.evaluation.public_sources import image_pixel_sha256
+
+    image = Image.open(io.BytesIO(data))
+    return image_pixel_sha256(image)
 
 def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -44,6 +44,8 @@ def _ratio(num, den):
 
 def paired_ratio(num_a, den_a, num_b, den_b, clusters, resamples=RESAMPLES, seed=SEED):
     """Paired comparison of model a against model b; see the module docstring."""
+    if resamples < 0:
+        raise ValueError("resamples must be non-negative")
     values = np.column_stack([np.asarray(x, dtype=np.float64) for x in (num_a, den_a, num_b, den_b)])
     clusters = list(clusters)
     if values.shape[0] != len(clusters) or not len(clusters):
@@ -55,17 +57,34 @@ def paired_ratio(num_a, den_a, num_b, den_b, clusters, resamples=RESAMPLES, seed
     a, b = float(_ratio(total[0], total[1])), float(_ratio(total[2], total[3]))
     estimate = a - b
     k = len(keys)
+    if total[1] <= 0 or total[3] <= 0 or not math.isfinite(estimate):
+        return {
+            "defined": False,
+            "estimate": float("nan"),
+            "a": a,
+            "b": b,
+            "ci95": [None, None],
+            "p_value": None,
+            "items": int(values.shape[0]),
+            "clusters": k,
+            "resamples": resamples,
+            "seed": seed,
+            "undefined_resamples": int(resamples),
+            "undefined_perm_resamples": int(resamples),
+        }
     rng = np.random.default_rng(seed)
     boot = []
     for start in range(0, resamples, _CHUNK):
         size = min(_CHUNK, resamples - start)
         sums = table[rng.integers(0, k, size=(size, k))].sum(axis=1)
         boot.append(_ratio(sums[:, 0], sums[:, 1]) - _ratio(sums[:, 2], sums[:, 3]))
-    boot = np.concatenate(boot)
-    defined = boot[~np.isnan(boot)]
-    ci = [float(x) for x in np.percentile(defined, [2.5, 97.5])] if len(defined) else [float("nan")] * 2
+    boot = np.concatenate(boot) if boot else np.array([], dtype=np.float64)
+    defined_boot = boot[~np.isnan(boot)]
+    ci = [float(x) for x in np.percentile(defined_boot, [2.5, 97.5])] if len(defined_boot) else [None, None]
     rng = np.random.default_rng(seed)
     extreme = 0
+    valid_perm_count = 0
+    undefined_perm = 0
     for start in range(0, resamples, _CHUNK):
         size = min(_CHUNK, resamples - start)
         flip = (rng.random((size, k)) < 0.5).astype(np.float64)
@@ -73,15 +92,38 @@ def paired_ratio(num_a, den_a, num_b, den_b, clusters, resamples=RESAMPLES, seed
         perm_a = keep @ table[:, :2] + flip @ table[:, 2:]
         perm_b = keep @ table[:, 2:] + flip @ table[:, :2]
         stat = _ratio(perm_a[:, 0], perm_a[:, 1]) - _ratio(perm_b[:, 0], perm_b[:, 1])
-        extreme += int(np.sum(np.abs(np.nan_to_num(stat, nan=0.0)) >= abs(estimate) - 1e-12))
-    return {"estimate": estimate, "a": a, "b": b, "ci95": ci, "p_value": (1 + extreme) / (1 + resamples),
-            "items": int(values.shape[0]), "clusters": k, "resamples": resamples, "seed": seed,
-            "undefined_resamples": int(np.isnan(boot).sum())}
+        valid = stat[~np.isnan(stat)]
+        undefined_perm += int(stat.size - valid.size)
+        valid_perm_count += int(valid.size)
+        if valid.size:
+            extreme += int(np.sum(np.abs(valid) >= abs(estimate) - 1e-12))
+    p_value = ((1 + extreme) / (1 + valid_perm_count)) if valid_perm_count > 0 else None
+    return {
+        "defined": True,
+        "estimate": estimate,
+        "a": a,
+        "b": b,
+        "ci95": ci,
+        "p_value": p_value,
+        "items": int(values.shape[0]),
+        "clusters": k,
+        "resamples": resamples,
+        "seed": seed,
+        "undefined_resamples": int(np.isnan(boot).sum()),
+        "undefined_perm_resamples": undefined_perm,
+    }
 
 
 def holm(p_values):
-    """Holm step-down adjusted p-values, in the input order."""
-    p = [float(x) for x in p_values]
+    """Holm step-down adjusted p-values, in the input order. Rejects missing/NaN/out-of-range inputs."""
+    p = []
+    for i, x in enumerate(p_values):
+        if x is None or isinstance(x, bool):
+            raise ValueError(f"holm p_values[{i}] must be a finite float in [0, 1], got {x!r}")
+        val = float(x)
+        if not math.isfinite(val) or val < 0.0 or val > 1.0:
+            raise ValueError(f"holm p_values[{i}] must be finite in [0, 1], got {x!r}")
+        p.append(val)
     m = len(p)
     adjusted, running = [0.0] * m, 0.0
     for rank, i in enumerate(sorted(range(m), key=lambda j: p[j])):
@@ -91,15 +133,44 @@ def holm(p_values):
 
 
 def distinguishable(result, p_adjusted, alpha=ALPHA):
+    if result.get("defined") is False:
+        return False
+    if p_adjusted is None or isinstance(p_adjusted, bool):
+        return False
+    p_val = float(p_adjusted)
+    if not math.isfinite(p_val):
+        return False
     low, high = result["ci95"]
-    return bool(p_adjusted < alpha and (low > 0 or high < 0))
+    if low is None or high is None:
+        return False
+    low_f, high_f = float(low), float(high)
+    if not (math.isfinite(low_f) and math.isfinite(high_f)):
+        return False
+    return bool(p_val < alpha and (low_f > 0 or high_f < 0))
+
+
+def _binary_outcome(value, label, index):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, np.integer)) and int(value) in (0, 1):
+        return bool(int(value))
+    raise ValueError(f"mcnemar_exact {label}[{index}] must be bool or 0/1, got {value!r}")
 
 
 def mcnemar_exact(correct_a, correct_b):
     """Two-sided exact McNemar test on paired 0/1 outcomes; returns the discordant counts and p."""
-    pairs = list(zip(correct_a, correct_b))
-    only_a = sum(1 for x, y in pairs if x and not y)
-    only_b = sum(1 for x, y in pairs if y and not x)
+    list_a, list_b = list(correct_a), list(correct_b)
+    if len(list_a) != len(list_b):
+        raise ValueError(f"mcnemar_exact requires equal-length inputs ({len(list_a)} != {len(list_b)})")
+    only_a = 0
+    only_b = 0
+    for idx, (raw_a, raw_b) in enumerate(zip(list_a, list_b)):
+        x = _binary_outcome(raw_a, "correct_a", idx)
+        y = _binary_outcome(raw_b, "correct_b", idx)
+        if x and not y:
+            only_a += 1
+        elif y and not x:
+            only_b += 1
     n = only_a + only_b
     tail = sum(math.comb(n, i) for i in range(min(only_a, only_b) + 1)) / 2.0 ** n if n else 1.0
     return {"only_a": only_a, "only_b": only_b, "p_value": min(1.0, 2.0 * tail)}

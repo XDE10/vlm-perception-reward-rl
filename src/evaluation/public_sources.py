@@ -1,9 +1,8 @@
 """Pinned public sources for evaluation: download, verify against the committed ledger, read wrapper rows.
 
-The files are the ones ``scripts/data/prepare_project3_sources.py`` pinned (same revisions). Expected sizes and
-SHA256 come from ``migration_manifest.json`` (entries ``data/project3_sources/<source>/<name>``), which is part of
-every commit, so the VM checks downloads against values it did not download. Nothing here trusts the download.
-Public files never go into the private data pack and never into a results branch.
+Expected sizes and SHA256 come from ``configs/public_sources_ledger.json`` (with fallback to a legacy
+``migration_manifest.json`` when present in a custom directory), so downloads and reused local files are
+verified against committed digests. Public files never go into a private data pack or a results branch.
 """
 import hashlib
 import io
@@ -13,13 +12,19 @@ import time
 import urllib.request
 from pathlib import Path
 
+REVISIONS = {
+    "geometry3k": "fd21e533e1e50d0662a2bf7b223e60511bd5f8b7",
+    "intergps": "99e6b5293c7bb4a5eaf2a370e6b213c79ab33ebb",
+    "mathvista": "2b6ad69445fbb5695c9b165475e8decdbeb97747",
+}
 BASES = {
-    "geometry3k": "https://huggingface.co/datasets/hiyouga/geometry3k/resolve/fd21e533e1e50d0662a2bf7b223e60511bd5f8b7/",
-    "intergps": "https://raw.githubusercontent.com/lupantech/InterGPS/99e6b5293c7bb4a5eaf2a370e6b213c79ab33ebb/",
-    "mathvista": "https://huggingface.co/datasets/AI4Math/MathVista/resolve/2b6ad69445fbb5695c9b165475e8decdbeb97747/",
+    "geometry3k": f"https://huggingface.co/datasets/hiyouga/geometry3k/resolve/{REVISIONS['geometry3k']}/",
+    "intergps": f"https://raw.githubusercontent.com/lupantech/InterGPS/{REVISIONS['intergps']}/",
+    "mathvista": f"https://huggingface.co/datasets/AI4Math/MathVista/resolve/{REVISIONS['mathvista']}/",
 }
 WRAPPER = {split: "geometry3k/data/%s-00000-of-00001.parquet" % split for split in ("train", "validation", "test")}
 LEDGER_PREFIX = "data/project3_sources/"
+LEDGER_RELPATH = Path("configs/public_sources_ledger.json")
 
 
 def sha256_file(path):
@@ -31,8 +36,14 @@ def sha256_file(path):
 
 
 def ledger(repo_root):
-    """{relative source name: {"bytes", "sha256"}} for every pinned public source in migration_manifest.json."""
-    manifest = json.loads((Path(repo_root) / "migration_manifest.json").read_text(encoding="utf-8"))
+    """{relative source name: {"bytes", "sha256"}} for pinned public sources in configs/public_sources_ledger.json."""
+    root = Path(repo_root)
+    pinned_path = root / LEDGER_RELPATH
+    if pinned_path.is_file():
+        data = json.loads(pinned_path.read_text(encoding="utf-8"))
+        return {k: {"bytes": int(v["bytes"]), "sha256": str(v["sha256"])} for k, v in data["files"].items()}
+    legacy_path = root / "migration_manifest.json"
+    manifest = json.loads(legacy_path.read_text(encoding="utf-8"))
     return {f["path"][len(LEDGER_PREFIX):]: {"bytes": f["bytes"], "sha256": f["sha256"]} for f in manifest["files"]
             if f["path"].startswith(LEDGER_PREFIX) and "/range_cache/" not in f["path"]}
 
@@ -85,9 +96,23 @@ def fetch(name, dest_root, expected, tries=4, timeout=300, opener=None):
     return {"name": name, "ok": False, "errors": errors, "seconds": round(time.time() - started, 1)}
 
 
+def to_opaque_white_rgb(image):
+    """Composite RGBA/LA/transparent-palette PIL images onto an opaque white RGB canvas."""
+    from PIL import Image
+
+    if image.mode == "RGB":
+        return image
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.getchannel("A"))
+        return bg
+    return image.convert("RGB")
+
+
 def image_pixel_sha256(image):
-    """The project's pixel identity (src/data/project3_audit.image_hash) of a PIL image."""
-    rgb = image.convert("RGB")
+    """Opaque-white visible RGB pixel identity of a PIL image."""
+    rgb = to_opaque_white_rgb(image)
     return hashlib.sha256(str(rgb.size).encode() + b"\0" + rgb.tobytes()).hexdigest()
 
 
@@ -98,7 +123,7 @@ def read_wrapper(path, with_images=False):
 
     rows = []
     for row in pq.read_table(str(path), columns=["images", "problem", "answer"]).to_pylist():
-        image = Image.open(io.BytesIO(row["images"][0]["bytes"])).convert("RGB")
+        image = to_opaque_white_rgb(Image.open(io.BytesIO(row["images"][0]["bytes"])))
         item = {"problem": row["problem"], "answer": row["answer"], "pixel": image_pixel_sha256(image)}
         if with_images:
             item["image"] = image
@@ -106,5 +131,5 @@ def read_wrapper(path, with_images=False):
     return rows
 
 
-__all__ = ["BASES", "WRAPPER", "check_file", "fetch", "image_pixel_sha256", "ledger", "read_wrapper", "sha256_file",
-           "url"]
+__all__ = ["BASES", "LEDGER_RELPATH", "REVISIONS", "WRAPPER", "check_file", "fetch", "image_pixel_sha256", "ledger",
+           "read_wrapper", "sha256_file", "to_opaque_white_rgb", "url"]

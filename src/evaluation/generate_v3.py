@@ -97,17 +97,41 @@ def generate(model, processor, requests, max_new_tokens=1024, batch_size=16, do_
 
 
 def verify_answers(answers, refs, verifier):
-    """One verdict per answer. A reference with ``answer_set`` is correct when the training verifier finds the answer
-    equivalent to any member (CF-Geo rounded items, S3 design section 3.1); otherwise ``answer`` is the reference."""
+    """One verdict per answer.
+
+    For a reference with ``answer_set``, any confirmed match grades correct. When no reference matched,
+    any unresolved verifier infrastructure error preserves an unknown verdict (``correct=None, infra_error=True``)
+    instead of silently grading False.
+    """
+    from src.rewards.answer import INFRA_ERROR_STATUSES
+
     jobs = []
     for i, (answer, ref) in enumerate(zip(answers, refs)):
         for reference in (ref.get("answer_set") or [ref["answer"]]):
             jobs.append((i, str(reference)))
     raw = verifier.verify_many([answers[i] for i, _ in jobs], [r for _, r in jobs]) if jobs else []
-    verdicts = [None] * len(answers)
+    grouped = [[] for _ in range(len(answers))]
     for (i, _), verdict in zip(jobs, raw):
-        if verdicts[i] is None or (verdict.get("correct") and not verdicts[i].get("correct")):
-            verdicts[i] = verdict
+        v = dict(verdict)
+        infra = bool(v.get("infra_error")) or (v.get("status") in INFRA_ERROR_STATUSES)
+        v["infra_error"] = infra
+        v["correct"] = None if infra else bool(v.get("correct"))
+        grouped[i].append(v)
+
+    verdicts = []
+    for group in grouped:
+        if not group:
+            verdicts.append({"correct": False, "infra_error": False, "status": "no_reference"})
+            continue
+        hit = next((v for v in group if v.get("correct") is True), None)
+        if hit is not None:
+            verdicts.append(hit)
+            continue
+        err = next((v for v in group if v.get("infra_error")), None)
+        if err is not None:
+            verdicts.append(err)
+            continue
+        verdicts.append(group[0])
     return verdicts
 
 
@@ -130,12 +154,14 @@ def score(results, references, verifier, v5_config=None):
         parsed = parse_completion(result["text"])
         v5 = score_v5(result["text"], gold, geometry, negative, v5_config) if gold else None
         v4 = scoped_score(result["text"], gold, negative) if gold else None
+        infra = bool(verdict.get("infra_error"))
         scored.append({
             **result,
             "protocol": protocol_id(result.get("prompt_variant", "p0")),
             "protocol_ok": parsed["protocol_ok"],
             "format": format_reward(result["text"], v5_config.max_claims),
-            "answer": {"extracted": answer, "correct": bool(verdict.get("correct")), "status": verdict.get("status"),
+            "answer": {"extracted": answer, "correct": None if infra else bool(verdict.get("correct")),
+                       "infra_error": infra, "status": verdict.get("status"),
                        "normalized": verdict.get("normalized_answer")},
             "v5": None if v5 is None else {k: v5.get(k) for k in ["reward", "status", "tp", "false", "unknown", "chunks",
                                                                  "unique", "recall", "verified_precision",
@@ -152,11 +178,15 @@ def summarize(scored):
         return {"n": 0}
     with_gold = [s for s in scored if s["v5"] is not None]
     lengths = sorted(s["completion_tokens"] for s in scored)
+    evaluated = [s for s in scored if not s["answer"].get("infra_error") and s["answer"]["correct"] is not None]
+    verifier_errors = n - len(evaluated)
     return {
         "n": n,
+        "evaluated": len(evaluated),
+        "verifier_errors": verifier_errors,
         "protocol_ok_rate": sum(s["protocol_ok"] for s in scored) / n,
         "format_rate": sum(s["format"] for s in scored) / n,
-        "answer_accuracy": sum(s["answer"]["correct"] for s in scored) / n,
+        "answer_accuracy": (sum(1 for s in evaluated if s["answer"]["correct"]) / len(evaluated)) if evaluated else None,
         "answer_status": _count(s["answer"]["status"] for s in scored),
         "eos_rate": sum(s["ended_eos"] for s in scored) / n,
         "budget_exhausted_rate": sum(s["budget_exhausted"] for s in scored) / n,

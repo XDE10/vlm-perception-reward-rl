@@ -1,6 +1,11 @@
 # Shuffle-R1 单卡训练和公开评测
 
-本路线使用 Qwen2.5-VL-3B-Instruct 固定 revision、清洗后 27,436 行训练和按图像家族隔离的 256 行内部 dev。逻辑批次为 B512/G128/n16，PTS、ABS replay=8，最多 150 步。依赖为 Linux x86_64、Python 3.12、CUDA 12.8 和一张与正式运行同级的 Blackwell GPU。正式运行使用 Colab G4（RTX PRO 6000 Blackwell Server Edition）。[模型与数据身份](split_manifest.json) · [150 步结果](../docs/results.md)
+本路线使用 Qwen2.5-VL-3B-Instruct 固定 revision、审计去污后的 27,436 行训练和按图像家族隔离的 256 行内部 dev。逻辑更新批次与目标归一化保持为 B512/G128/n16（PTS 保留比 0.5、ABS replay=8），最多训练 `max_steps=150`（`drop_last=True` 下每轮 53 批，即 2 个完整 dataloader epoch 加 44 批，共 600 次优化器更新）。依赖为 Linux x86_64、Python 3.12、CUDA 12.8 和一张与正式运行同级的 Blackwell GPU。正式运行使用 Colab G4（RTX PRO 6000 Blackwell Server Edition）。[模型与数据身份](split_manifest.json) · [150 步结果](../docs/results.md)
+
+> **与上游 8 卡配置的差异及边界披露**：
+> - **保留内容**：逻辑更新批次（`B512/G128/n16`）、参考 DP=8 / 参考微批=4 的目标归一化分母、PTS/ABS、冻结视觉塔与 AdamW `1e-6`。该证据支持“逻辑更新与目标归一化一致”，不代表跨硬件 rollout 轨迹或逐步权重比特一致。
+> - **像素上限差异**：本路线训练 `max_pixels=1,000,000`（上游 `examples/config.yaml` 默认 `4,194,304`）；六套公开基准评测 `evaluate.py` 使用 `4,194,304`；三方探针 `run_cfgeo_probe.py` 使用 `1,000,000`。
+> - **执行与预算差异**：单卡改用 `micro_batch_size=1`、每 16 个 prompt 分块 rollout、`enforce_eager=true`、`use_torch_compile=false`、`use_orig_params=true`、`disable_kl=true`（关闭参考模型遥测）、`max_steps=150`（而非完整 20 epoch）；内部 dev 从第 25 步（`58.2%`）至第 150 步（`59.0%`）仅增加 `+0.8 pp`，后 125 步对公开六基准的边际收益尚未经第 25 步同口径对照验证。
 
 ## 安装和训练
 
@@ -23,13 +28,16 @@ python shuffle_r1/run.py train --work-dir runs/shuffle-r1
 
 ## 公开评测生成
 
-下载 [固定版本的 MM_Eval.zip](https://huggingface.co/datasets/XenoZLH/MM_Eval/resolve/476ee7d0d3919299eeeca135548a13440bc0751c/MM_Eval.zip)，解包并定位包含 `mathverse/`、`ChartQA_test/` 等子目录的目录。准备本地 HF 格式权重目录。所维护的原第 150 步 checkpoint 可用 [导出脚本](export_step150.py)离线转成 HF 权重，输入为该 checkpoint 的 actor 目录与 manifest。
+下载 [固定版本的 MM_Eval.zip](https://huggingface.co/datasets/XenoZLH/MM_Eval/resolve/476ee7d0d3919299eeeca135548a13440bc0751c/MM_Eval.zip)，解包并定位包含 `mathverse/`、`ChartQA_test/` 等子目录的目录。准备本地 HF 格式权重目录。
+
+> **历史导出器适用范围说明**：[export_step150.py](export_step150.py) **仅用于维护者归档的特定第 150 步 checkpoint**（脚本硬编码了该历史归档 `manifest.json` 的 SHA-256 与 825 tensor 布局），第三方自行重新训练（即使同样跑满 150 步）**不能直接使用该脚本导出**。
 
 ```bash
-python shuffle_r1/export_step150.py --source /path/to/global_step_150 --manifest /path/to/global_step_150/manifest.json --out runs/shuffle-r1/model-150
+# 仅限维护者历史归档的特定 step-150 checkpoint：
+python shuffle_r1/export_step150.py --source /path/to/archived_global_step_150 --manifest /path/to/archived_global_step_150/manifest.json --out runs/shuffle-r1/model-150
 python shuffle_r1/evaluate.py --work-dir runs/shuffle-r1 --data /path/to/extracted/data --dataset-archive /path/to/MM_Eval.zip --suite mathverse --model runs/shuffle-r1/model-150 --out runs/shuffle-r1/mathverse.jsonl
 ```
 
-评测支持 `mathverse`、`mathvision`、`mathvista`、`wemath`、`hallubench`、`chartqa`。用 `--check-only` 验证题库和提示输入，无需 GPU 或模型。用 `--start`、`--stop` 运行固定顺序的区间，每个区间使用新输出文件。JSONL 保存题目 ID、种子、真实生成、参考答案、结束原因及输入哈希，供下游判分。历史测评分数包含外部判分和离线复核。
+评测支持 `mathverse`、`mathvision`、`mathvista`、`wemath`、`hallubench`、`chartqa`。用 `--check-only` 验证题库和提示输入，无需 GPU 或模型。用 `--start`、`--stop` 运行固定顺序的区间，每个区间使用新输出文件。**`evaluate.py` 的交付物是原始生成 JSONL**（保存题目 ID、种子、真实生成、参考答案、结束原因及输入哈希），供下游判分；历史六基准分数包含外部判分与仅应用于本项目模型的离线复核。另外，历史预处理 [`evaluation_prompts.py`](evaluation_prompts.py) 为保持与原 150 步评测一致而冻结了既有行为（文件路径分支通过 `.convert("RGB")` 丢弃 alpha，内存 `PIL.Image` 分支绕过 `load_image()`）。
 
 上游出处为 [xiaomi-research/shuffle-r1](https://github.com/xiaomi-research/shuffle-r1/tree/b863694f25d38d0e118761363dc5897bb9625e82)。[上游许可证](UPSTREAM-LICENSE)随源码保留。

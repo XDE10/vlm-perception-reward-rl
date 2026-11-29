@@ -156,15 +156,114 @@ def grpo_args(config, runtime, output_dir, cuda, weights):
     return GRPOConfig(**options)
 
 
-def load_model_and_processor(config, model_path=None, cuda=True):
+LOCAL_MODEL_PATTERNS = (
+    "*.safetensors",
+    "*.bin",
+    "*.pt",
+    "*.json",
+    "*.jinja",
+    "tokenizer.model",
+    "*.tiktoken",
+    "merges.txt",
+    "vocab.*",
+)
+
+
+def local_model_snapshot_identity(model_path):
+    """Deterministic byte/SHA-256 fingerprint of a local model/processor snapshot directory (including templates)."""
+    root = Path(model_path)
+    if not root.is_dir():
+        raise ValueError(f"model_path must be an existing directory: {model_path}")
+    matched = set()
+    for pattern in LOCAL_MODEL_PATTERNS:
+        for path in root.rglob(pattern):
+            if not path.is_file():
+                continue
+            rel_parts = path.relative_to(root).parts
+            if any(part in (".git", "__pycache__") for part in rel_parts):
+                continue
+            matched.add(path)
+    files = {
+        p.relative_to(root).as_posix(): {"bytes": p.stat().st_size, "sha256": sha256_file(p)}
+        for p in sorted(matched, key=lambda x: x.relative_to(root).as_posix())
+    }
+    if not files:
+        raise ValueError(f"model_path contains no recognized model/processor files: {model_path}")
+    return {"snapshot_sha256": canonical_sha256(files), "files": files}
+
+
+def _git_blob_sha1(path):
+    content = Path(path).read_bytes()
+    return hashlib.sha1(f"blob {len(content)}\0".encode("ascii") + content).hexdigest()
+
+
+def verify_pinned_local_model(model_path, config, root=ROOT, registered=None):
+    """Fail-closed verification of a local --model-path for registered formal runs."""
+    snap = local_model_snapshot_identity(model_path)
+    expected_snap = (registered or {}).get("model_local_snapshot_sha256")
+    if expected_snap:
+        if snap["snapshot_sha256"] != expected_snap:
+            raise ValueError(
+                f"Local model snapshot digest mismatch for registered run: "
+                f"got {snap['snapshot_sha256']}, expected {expected_snap}"
+            )
+        return snap
+
+    pinned_path = Path(root) / "shuffle_r1" / "model-identity.json"
+    if not pinned_path.is_file():
+        raise ValueError(
+            "Registered formal run with --model-path requires model_local_snapshot_sha256 or "
+            "a committed shuffle_r1/model-identity.json manifest."
+        )
+    manifest = json.loads(pinned_path.read_text(encoding="utf-8"))
+    model_cfg = config["model"]
+    if manifest.get("repo") != model_cfg["id"] or manifest.get("revision") != model_cfg["revision"]:
+        raise ValueError(
+            f"No pinned local model manifest matches registered base {model_cfg['id']}@{model_cfg['revision']}; "
+            "refusing unverified --model-path override."
+        )
+    base_dir = Path(model_path)
+    expected_names = set(manifest["files"])
+    actual_names = set(snap["files"])
+    extra_names = sorted(actual_names - expected_names)
+    if extra_names:
+        raise ValueError(
+            f"Pinned local base model directory contains unexpected extra model/config files that could shadow "
+            f"pinned weights or processor config: {extra_names}"
+        )
+    for name, expected in manifest["files"].items():
+        fp = base_dir / name
+        if not fp.is_file() or fp.stat().st_size != int(expected["bytes"]):
+            raise ValueError(f"Pinned local base model file missing or size mismatch: {name}")
+        if "sha256" in expected:
+            ok = sha256_file(fp) == expected["sha256"]
+        else:
+            ok = _git_blob_sha1(fp) == expected["git_blob_sha1"]
+        if not ok:
+            raise ValueError(f"Pinned local base model file digest mismatch: {name}")
+    return snap
+
+
+def load_model_and_processor(config, model_path=None, cuda=True, expected_local_snapshot_sha256=None,
+                             verify_registered=False, root=ROOT, registered=None):
+    m = config["model"]
+    if model_path:
+        if verify_registered:
+            verify_pinned_local_model(model_path, config, root=root, registered=registered)
+        else:
+            snap = local_model_snapshot_identity(model_path)
+            if expected_local_snapshot_sha256 and snap["snapshot_sha256"] != expected_local_snapshot_sha256:
+                raise ValueError(
+                    f"Local model snapshot digest mismatch for {model_path}: "
+                    f"got {snap['snapshot_sha256']}, expected {expected_local_snapshot_sha256}"
+                )
     import torch
     from transformers import AutoProcessor
 
     from src.training.hf_compat import vision_model_class
 
-    m = config["model"]
     source = model_path or m["id"]
-    kwargs = {} if model_path else {"revision": m["revision"]}
+    kwargs = {"local_files_only": True} if model_path else {"revision": m["revision"]}
     processor = AutoProcessor.from_pretrained(source, max_pixels=m["max_pixels"], min_pixels=m["min_pixels"], **kwargs)
     model = vision_model_class().from_pretrained(source, dtype=torch.bfloat16 if cuda else torch.float32,
                                                  attn_implementation=m["attn_implementation"], **kwargs)
@@ -219,8 +318,32 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
     if not out.is_absolute():
         out = root / out
     out.mkdir(parents=True, exist_ok=True)
+    local_snapshot = None
+    if model_path:
+        if registered is not None:
+            local_snapshot = verify_pinned_local_model(model_path, config, root=root, registered=registered)
+        else:
+            local_snapshot = local_model_snapshot_identity(model_path)
+    if resume:
+        prior_early = json.loads((Path(resume) / "run_identity.json").read_text(encoding="utf-8"))
+        if local_snapshot is not None:
+            prior_snap = prior_early.get("model_local_snapshot_sha256")
+            if prior_early.get("model_local_path") and not prior_snap:
+                raise ValueError("Legacy checkpoint lacks model_local_snapshot_sha256; cannot verify local resume")
+            if prior_snap and prior_snap != local_snapshot["snapshot_sha256"]:
+                raise ValueError(
+                    "Checkpoint model_local_snapshot_sha256 mismatch; local model files changed under the same path"
+                )
     if model is None or processor is None:
-        model, processor = load_model_and_processor(config, model_path, cuda)
+        model, processor = load_model_and_processor(
+            config,
+            model_path,
+            cuda,
+            expected_local_snapshot_sha256=(registered or {}).get("model_local_snapshot_sha256") if local_snapshot else None,
+            verify_registered=(registered is not None),
+            root=root,
+            registered=registered,
+        )
     left_pad_processor(processor)  # TRL's scoring pass relies on the processor default (D33)
     items, mapping = build_items(config, rows, index, root)
     prompt_report = prompt_length_report(items, processor, config["train"]["max_prompt_tokens"])
@@ -250,8 +373,11 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
         "prompt_report": prompt_report,
         "lora_targets_sha256": canonical_sha256(targets),
         "parameters": {k: v for k, v in params.items() if k != "trainable_names"},
-        "model_source": f"{config['model']['id']}@{config['model']['revision']}",
+        "model_source": f"local:{local_snapshot['snapshot_sha256']}" if local_snapshot else f"{config['model']['id']}@{config['model']['revision']}",
+        "model_config_ref": f"{config['model']['id']}@{config['model']['revision']}",
         "model_local_path": str(model_path) if model_path else None,
+        "model_local_snapshot_sha256": local_snapshot["snapshot_sha256"] if local_snapshot else None,
+        "model_local_snapshot": local_snapshot,
     }
     identity_path = out / "run_identity.json"
     if resume:
@@ -336,4 +462,5 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
 
 
 __all__ = ["ALGORITHM_NEUTRAL_RUNTIME_KEYS", "DEFAULT_RUNTIME", "NON_FINITE_KEYS", "RUNTIME_META_KEYS", "apply_runtime",
-           "data_sha256", "finalize_budget", "grpo_args", "load_model_and_processor", "load_runtime", "non_finite", "run"]
+           "data_sha256", "finalize_budget", "grpo_args", "load_model_and_processor", "load_runtime",
+           "local_model_snapshot_identity", "non_finite", "run", "verify_pinned_local_model"]

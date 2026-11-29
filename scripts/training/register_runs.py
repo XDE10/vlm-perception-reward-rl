@@ -6,8 +6,8 @@
 
 The hand-written fields (order, arms, seeds, GPU, Drive layout, pilot gates, stop rules) are kept; every hash and the
 per-run name, output directory and step budget are recomputed by ``src.training.registry.derive``. With ``data/``
-present, ``--check`` also compares the data files with the SHA256 recorded in ``migration_manifest.json`` and counts
-the approved training rows.
+present, ``--check`` also compares local data files against the SHA256 hashes recorded in the registration file
+and counts the approved training rows.
 """
 import argparse
 import json

@@ -9,7 +9,7 @@ stored in this repository. The OCR-based builder that makes the patches is ``scr
 import base64
 import io
 
-from src.evaluation.public_sources import image_pixel_sha256
+from src.evaluation.public_sources import image_pixel_sha256, to_opaque_white_rgb
 
 SCHEMA = "p3-cfgeo-v1"
 FACTORS = {"k1": 1, "k2": 2}
@@ -31,7 +31,7 @@ def decode_patch(text):
 
 
 def apply_edits(image, edits):
-    out = image.convert("RGB").copy()
+    out = to_opaque_white_rgb(image).copy()
     for edit in edits:
         x0, y0, x1, y1 = edit["box"]
         patch = decode_patch(edit["patch"])

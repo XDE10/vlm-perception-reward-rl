@@ -82,7 +82,13 @@ def run_condition(model, processor, items, condition, verifier, v5_config=None, 
         if condition == "swap":
             record["shown_image_of"] = swap_items[item["id"]]["id"]
         if condition == "cf_k2":
-            record["old_answer"] = bool(old[n].get("correct")) and not record["answer"]["correct"]
+            main_infra = bool(record["answer"].get("infra_error")) or record["answer"]["correct"] is None
+            old_infra = bool(old[n].get("infra_error")) or old[n].get("correct") is None
+            record["old_answer_infra_error"] = old_infra
+            if main_infra or old_infra:
+                record["old_answer"] = None
+            else:
+                record["old_answer"] = bool(old[n].get("correct")) and not bool(record["answer"]["correct"])
     return scored
 
 
@@ -91,7 +97,10 @@ def summarize(records):
     n = len(records)
     if not n:
         return {"n": 0}
-    out = {"n": n, "accuracy": sum(r["answer"]["correct"] for r in records) / n,
+    evaluated = [r for r in records if not r["answer"].get("infra_error") and r["answer"]["correct"] is not None]
+    verifier_errors = n - len(evaluated)
+    out = {"n": n, "evaluated": len(evaluated), "verifier_errors": verifier_errors,
+           "accuracy": (sum(1 for r in evaluated if r["answer"]["correct"]) / len(evaluated)) if evaluated else None,
            "protocol_ok_rate": sum(bool(r["protocol_ok"]) for r in records) / n,
            "format_rate": sum(r["format"] for r in records) / n,
            "budget_exhausted_rate": sum(bool(r["budget_exhausted"]) for r in records) / n,
@@ -110,7 +119,10 @@ def summarize(records):
                      "false_share": false / claims if claims else None,
                      "over_cap_rate": sum(r["v5"]["status"] == "over_cap" for r in scored) / len(scored)}
     if any("old_answer" in r for r in records):
-        out["old_answer_rate"] = sum(bool(r.get("old_answer")) for r in records) / n
+        old_eval = [r for r in records if r.get("old_answer") is not None]
+        out["old_answer_denom"] = len(old_eval)
+        out["old_answer_infra_errors"] = sum(bool(r.get("old_answer_infra_error")) for r in records)
+        out["old_answer_rate"] = (sum(bool(r["old_answer"]) for r in old_eval) / len(old_eval)) if old_eval else None
     return out
 
 

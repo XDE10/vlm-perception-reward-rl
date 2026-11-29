@@ -15,11 +15,14 @@ from pathlib import Path
 
 from src.data.intergps_index import Geometry
 from src.data.perception_v4 import scoped_score
-from src.rewards.answer import AnswerVerifier
+from src.rewards.answer import AnswerVerifier, INFRA_ERROR_STATUSES, VerifierPoolError
 from src.rewards.perception_v5 import V5Config, score_v5
 from src.training.protocol_v3 import PROTOCOL, extract_answer, format_reward, parse_completion
 
 RECORD_SCHEMA = "rl-rollout-v1"
+DEFAULT_BREAKER_MIN_ERRORS = 2
+DEFAULT_BREAKER_ERROR_RATE = 0.10
+DEFAULT_BREAKER_CONSECUTIVE_BATCHES = 3
 V5_FIELDS = ["reward", "status", "tp", "false", "unknown", "chunks", "unique", "recall", "verified_precision",
              "false_reasons", "gated"]
 
@@ -35,7 +38,9 @@ def completion_text(completion):
 
 
 class RewardBank:
-    def __init__(self, arm, weights, v5_config=None, log_path=None, verifier=None, run_meta=None, protocol=PROTOCOL):
+    def __init__(self, arm, weights, v5_config=None, log_path=None, verifier=None, run_meta=None, protocol=PROTOCOL,
+                 breaker_min_errors=DEFAULT_BREAKER_MIN_ERRORS, breaker_error_rate=DEFAULT_BREAKER_ERROR_RATE,
+                 breaker_consecutive_batches=DEFAULT_BREAKER_CONSECUTIVE_BATCHES):
         self.protocol = protocol  # the run's protocol id, written into every rollout record
         self.mode = arm["perception_reward"]
         if self.mode not in {"none", "v4", "v5"}:
@@ -48,6 +53,10 @@ class RewardBank:
         if self.log_path:
             self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.run_meta = dict(run_meta or {})
+        self.breaker_min_errors = int(breaker_min_errors)
+        self.breaker_error_rate = float(breaker_error_rate)
+        self.breaker_consecutive_batches = int(breaker_consecutive_batches)
+        self._consecutive_infra_error_batches = 0
         self._lock = threading.Lock()
         self._geometry = {}
         self._cache_key, self._cache = None, None
@@ -77,11 +86,25 @@ class RewardBank:
             if len(kw.get(column, [])) != n:
                 raise ValueError(f"reward metadata misaligned for column {column}")
         answers = [extract_answer(t)[0] for t in texts]
-        verdicts = self.verifier.verify_many(answers, kw["reference_answer"])
         state = kw.get("trainer_state")
         step = getattr(state, "global_step", None)
+        submitted = sum(1 for a in answers if a is not None and str(a).strip())
+        try:
+            verdicts = self.verifier.verify_many(answers, kw["reference_answer"])
+        except VerifierPoolError as exc:
+            self._write_breaker_diagnostic({
+                "reason": "verifier_pool_failure",
+                "error": str(exc),
+                "global_step": step,
+                "call": self.calls,
+                "batch_size": n,
+                "submitted": submitted,
+                "time": time.time(),
+            })
+            raise RuntimeError(f"Verifier infrastructure breaker tripped before TRL update: {exc}") from exc
         ids = kw.get("completion_ids")
         records = []
+        infra_errors = 0
         for i, text in enumerate(texts):
             gold_reward = json.loads(kw["gold_reward"][i])
             neg_reward = json.loads(kw["neg_reward"][i])
@@ -90,7 +113,12 @@ class RewardBank:
             v5_own = v5 if own_is_reward else score_v5(text, json.loads(kw["gold_own"][i]), self._geom(kw["geom_own"][i]),
                                                         json.loads(kw["neg_own"][i]), self.v5_config)
             v4 = scoped_score(text, gold_reward, neg_reward)
-            answer = float(bool(verdicts[i].get("correct")))
+            v_item = verdicts[i]
+            infra = bool(v_item.get("infra_error")) or (v_item.get("status") in INFRA_ERROR_STATUSES)
+            if infra:
+                infra_errors += 1
+            # Isolated verifier failure falls back to 0.0 for answer reward only; infra_error stays tracked separately.
+            answer = 0.0 if infra else float(bool(v_item.get("correct")))
             fmt = format_reward(text, self.v5_config.max_claims)
             perception = {"none": 0.0, "v4": float(v4["reward"]), "v5": float(v5["reward"])}[self.mode]
             total = self.weights["answer"] * answer + self.weights["format"] * fmt + self.weights["perception"] * perception
@@ -108,8 +136,9 @@ class RewardBank:
                 "completion": text,
                 "completion_tokens": len(ids[i]) if ids is not None else None,
                 "protocol_ok": parsed["protocol_ok"],
-                "answer": {"extracted": answers[i], "correct": bool(answer), "status": verdicts[i].get("status"),
-                           "normalized": verdicts[i].get("normalized_answer")},
+                "answer": {"extracted": answers[i], "correct": None if infra else bool(v_item.get("correct")),
+                           "infra_error": infra, "status": v_item.get("status"),
+                           "normalized": v_item.get("normalized_answer")},
                 "format": fmt,
                 "v4": {k: v4.get(k) for k in ["reward", "precision", "recall", "f1", "masked_predictions", "format_valid"]},
                 "v5": {k: v5.get(k) for k in V5_FIELDS + ["verdicts"]},
@@ -122,8 +151,42 @@ class RewardBank:
         self._write(records)
         self._log_metrics(records, kw.get("log_metric"))
         self.calls += 1
+        if submitted > 0:
+            if infra_errors > 0:
+                self._consecutive_infra_error_batches += 1
+            else:
+                self._consecutive_infra_error_batches = 0
+            rate = infra_errors / submitted
+            batch_tripped = infra_errors >= self.breaker_min_errors and rate >= self.breaker_error_rate
+            consec_tripped = self._consecutive_infra_error_batches >= self.breaker_consecutive_batches
+            if batch_tripped or consec_tripped:
+                diag = {
+                    "reason": "batch_infra_error_threshold" if batch_tripped else "consecutive_infra_error_batches",
+                    "global_step": step,
+                    "call": self.calls - 1,
+                    "batch_size": n,
+                    "submitted": submitted,
+                    "infra_errors": infra_errors,
+                    "infra_error_rate": round(rate, 6),
+                    "consecutive_infra_error_batches": self._consecutive_infra_error_batches,
+                    "thresholds": {
+                        "min_errors": self.breaker_min_errors,
+                        "error_rate": self.breaker_error_rate,
+                        "consecutive_batches": self.breaker_consecutive_batches,
+                    },
+                    "time": time.time(),
+                }
+                self._write_breaker_diagnostic(diag)
+                raise RuntimeError(f"Verifier infrastructure breaker tripped before TRL update: {json.dumps(diag)}")
         self._cache_key, self._cache = key, records
         return records
+
+    def _write_breaker_diagnostic(self, diagnostic):
+        if not self.log_path:
+            return
+        target = self.log_path.with_name("verifier_breaker.json")
+        with self._lock:
+            target.write_text(json.dumps(diagnostic, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     def _write(self, records):
         if not self.log_path:
@@ -150,7 +213,10 @@ class RewardBank:
             "p3/claims_per_completion": claims / n,
             "p3/unknown_fraction": unknown / claims if claims else 0.0,
             "p3/v4_f1": sum(r["v4"]["f1"] or 0 for r in records) / n,
-            "p3/verifier_errors": sum(r["answer"]["status"] in {"verifier_timeout", "verifier_crashed"} for r in records) / n,
+            "p3/verifier_errors": sum(
+                bool(r["answer"].get("infra_error")) or r["answer"]["status"] in INFRA_ERROR_STATUSES
+                for r in records
+            ) / n,
         }
         for name, value in metrics.items():
             log_metric(name, float(value))

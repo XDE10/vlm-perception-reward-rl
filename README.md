@@ -11,13 +11,13 @@ Minimalist, zero-hardcoding multimodal reinforcement learning repository built o
 ## Research Overview (Two Complementary Tracks + Unified Probe)
 
 1. **Track 1 — Protocol v3 (Falsifiable Visual Perception Rewards)**:
-   - Trains language-only LoRA (`r=16`, vision tower fail-closed frozen) under a strict `<perception><think><answer>` protocol with **v5.1 "Claims as Bets" perception reward** (`TP - α·FALSE - β·UNKNOWN`), a **translation- and scale-invariant InterGPS geometry oracle** (refutes only, never certifies), **D35 consistency gating**, and **D66 Dr.GRPO de-biasing** across 5 controlled arms (`rl_ans`, `rl_v4`, `rl_v5`, `rl_v5_placebo`, `rl_blind`).
+   - Trains language-only LoRA (`r=16`, vision tower fail-closed frozen) under a strict `<perception><think><answer>` protocol with **v5.1 "Claims as Bets" perception reward** (`TP - α·FALSE - β·UNKNOWN`), a **translation- and scale-invariant InterGPS geometry oracle** (refutes only, never certifies; default coordinate checks active on 4/12 relations), **D35 consistency gating**, and **D66 Dr.GRPO de-biasing** across 5 controlled arms (`rl_ans`, `rl_v4`, `rl_v5`, `rl_v5_placebo`, `rl_blind`).
    - Introduces **CF-Geo** (158 counterfactual geometry items reconstructed from copyright-free RGBA pixel patches): `cf_k1` (same-number redraw artifact control) and `cf_k2` (all length labels ×2 with recomputed answers).
 2. **Track 2 — Decontaminated Single-GPU Shuffle-R1 Reproduction**:
-   - Audits `XenoZLH/MMRL30k` (29,101 rows) via opaque-white visible RGB SHA-256 + `dHash/pHash` + `SSIM/Ink-IoU` + manual contact-sheet review, uncovering **49.9% (300/601)** exact-pixel overlap with `Geometry3K` and **27.2% (220/808)** exact item overlap with `K12`.
-   - Reproduces the full 8-GPU logical batch (`B512 / G128 / n16`, PTS + ABS, 150 steps = 600 optimizer steps) on a **single 96 GB GPU** over strictly zero-leakage data (27,436 train + 256 dev), evaluated across **6 public benchmarks (13,171 problems / 105,368 generations)**.
-3. **Unified Counterfactual & Leakage-Stratified Probe**:
-   - Evaluates `base_3b`, official un-decontaminated `Shuffle-R1-Qwen-3B`, and our zero-leakage `step150` checkpoint under an identical greedy protocol (6 conditions × 3 models = 6,831 rollouts) with **533/533 unique-image cryptographic SHA-256 alignment**.
+   - Audits the pinned `XenoZLH/MMRL30k` public `train` split (29,101 rows) via opaque-white visible RGB SHA-256 + `dHash/pHash` + `SSIM/Ink-IoU` + manual contact-sheet review: across **601 Geometry3K test items (533 unique original diagrams)**, **300 items (49.9%)** match an exact opaque-white visible pixel digest in `MMRL30k` train, and **306 items** match when including 6 manually confirmed same-image-family items; on `K12`, **220/808 (27.2%)** match as full items (historical archive also notes 275/808 diagram matches).
+   - Preserves the 8-GPU logical update batch and objective normalization (`B512 / G128 / n16`, PTS + ABS, `max_steps=150` = 600 optimizer steps, `max_pixels=1,000,000`) on a **single 96 GB GPU** over decontaminated data (27,436 train + 256 dev; zero exact visible-pixel intersection across audited train/dev/public test), and evaluates 6 public benchmarks (**13,171 problems / 105,368 generations**, `max_pixels=4,194,304`).
+3. **Unified Counterfactual & Overlap-Stratified Probe**:
+   - Evaluates `base_3b`, official un-decontaminated `Shuffle-R1-Qwen-3B`, and our decontaminated `step150` checkpoint under an identical greedy protocol (6 conditions × 3 models = 6,831 rollouts, `max_pixels=1,000,000`) with **533/533 unique-image cryptographic SHA-256 alignment**.
 
 ---
 
@@ -25,35 +25,38 @@ Minimalist, zero-hardcoding multimodal reinforcement learning repository built o
 
 ### 1. Unified CF-Geo & Visual-Dependence Probe (`Qwen2.5-VL-3B`, Greedy, Same Verifier)
 
-| Condition / Stratified Slice | N | `base_3b` | `official_shuffle_3b` (Un-decontaminated) | `project3_clean_step150` (Zero-leakage) | `official − clean150` | Exact McNemar `p` |
+| Condition / Stratified Slice | N | `base_3b` | `official_shuffle_3b` (Un-decontaminated) | `project3_clean_step150` (Decontaminated) | `official − clean150` | Exact McNemar `p` |
 |---|---:|---:|---:|---:|---:|---:|
-| `test_original` (Geometry3K all) | 601 | 27.45% (165) | **41.10% (247)** | 36.44% (219) | +4.66 pp | `0.0104` |
-| `test_original` · Official leaked images | 300 | 27.33% (82) | **42.33% (127)** | 36.67% (110) | **+5.67 pp** | **`0.0300`** |
-| `test_original` · Strictly unseen images | 301 | 27.57% (83) | 39.87% (120) | 36.21% (109) | +3.65 pp | `0.1849` |
-| `test_vn` · Visually-necessary × Leaked | 166 | 28.92% (48) | **47.59% (79)** | 39.16% (65) | **+8.43 pp** | **`0.0201`** |
-| `test_vn` · Visually-necessary × Unseen | 222 | 24.77% (55) | 38.29% (85) | 36.04% (80) | **+2.25 pp** | **`0.5224`** |
+| `test_original` (Geometry3K all; 533 unique images) | 601 | 27.45% (165) | **41.10% (247)** | 36.44% (219) | +4.66 pp | `0.0104` |
+| `test_original` · Exact pixel match in MMRL30k train | 300 | 27.33% (82) | **42.33% (127)** | 36.67% (110) | **+5.67 pp** | `0.0300` |
+| `test_original` · No exact pixel match *(incl. 6 confirmed-family)* | 301 | 27.57% (83) | 39.87% (120) | 36.21% (109) | +3.65 pp | `0.1849` |
+| `test_vn` · Visually-necessary × Exact pixel match | 166 | 28.92% (48) | **47.59% (79)** | 39.16% (65) | **+8.43 pp** | `0.0201` |
+| `test_vn` · Visually-necessary × No exact pixel match | 222 | 24.77% (55) | 38.29% (85) | 36.04% (80) | +2.25 pp | `0.5224` |
 | `test_blind` / `test_swap` (No image / Swapped) | 601 | 8.65% / 6.16% | 10.32% / 9.48% | 10.65% / 7.82% | −0.33 / +1.66 pp | — |
-| `cf_original` → `cf_k1` → `cf_k2` (All CF-Geo) | 158 | 26.58% → 26.58% → 27.85% | 32.28% → 29.75% → 32.28% | 26.58% → 29.11% → **31.65%** | +5.70 → **+0.63** → **+0.63 pp** | `1.0000` |
-| `cf_k2` · Strictly unseen CF-Geo slice | 106 | 28.30% (30) | **30.19% (32)** | **30.19% (32)** | **0.00 pp** | `1.0000` |
-| **Paired consistency `both(cf_k1, cf_k2)` / `all3`** | 158 | **22.78%** / **21.52%** | 20.89% / 20.89% | 21.52% / 19.62% | `k1→k2` flips: 14 vs 28–32 | — |
+| `cf_original` → `cf_k1` → `cf_k2` (All CF-Geo) | 158 | 26.58% → 26.58% → 27.85% | 32.28% → 29.75% → 32.28% | 26.58% → 29.11% → **31.65%** | +5.70 → +0.63 → +0.63 pp | `1.0000` |
+| `cf_k2` · No exact pixel match in MMRL30k train (`cf_clean_106`) | 106 | 28.30% (30) | **30.19% (32)** | **30.19% (32)** | **0.00 pp** | `1.0000` |
+| **Paired transitions `both / k1_only / k2_only / neither` (`all3`)** | 158 | **36 / 6 / 8 / 108** (`34`) | 33 / 14 / 18 / 93 (`33`) | 34 / 12 / 16 / 96 (`31`) | `k1_only` old-ans: `0/6`, `0/14`, `1/12` | — |
 
 **Key findings & honest boundaries**:
-- On visually-necessary diagrams (`test_vn`), the official model's significant lead concentrates on images leaked in `MMRL30k` (**`+8.43 pp`, `p=0.0201`**), while on strictly unseen images (`vn_clean`) the gap drops to **`+2.25 pp` (`p=0.5224`)** and on unseen counterfactual edits (`cf_clean_106`) both models tie identically at **`30.19%` (32/106)**. *(Honest boundary: the full-601 cluster DiD interaction is `+2.01 pp`, 95% CI `[-5.03, +9.10] pp`, permutation `p=0.58`; sample size and ~1.6k extra training rows also contribute.)*
-- Large-scale answer-only RL lifts regular-diagram accuracy by `+8.99 ~ +13.64 pp` and achieves `100%` format extraction (`0%` truncation on 5/6 conditions), **but does not improve paired counterfactual consistency** (`both(cf_k1, cf_k2)` stays at `20.9%–21.5%` vs `22.8%` base, with 2× higher item flip instability on `k1→k2`), directly motivating combining Shuffle-R1 with falsifiable visual perception supervision.
+- **Primary same-protocol gain**: On Geometry3K `test_original` (601 items / 533 image clusters), our decontaminated `step150` improves over `base_3b` by **`+8.99 pp`** (`165 → 219 / 601`, 95% cluster-bootstrap CI `[+4.86, +13.09] pp`, permutation `p≈0.0001`). This is an end-to-end gain under the greedy probe protocol (including format-extraction improvements).
+- **Overlap & causal attribution boundary**: In the pinned `MMRL30k` public `train` split, **300/601** test items match exact visible pixels (**306/601** including 6 manually confirmed same-image-family items; 533 unique original images). Stratified `test_vn` slices are exploratory (`+8.43 pp` vs `+2.25 pp`, `test_vn` has 362 unique image clusters; full-601 cluster DiD is `+2.01 pp`, 95% CI `[-5.03, +9.10] pp`, `p=0.5805`), and the two checkpoints also differ in training data composition/row count and runtime implementation. Separately, our local single-GPU run is verified at `max_steps=150` and `max_pixels=1,000,000`, whereas the public upstream 3B launcher script specifies `total_episodes=20` and `max_pixels=4,194,304` (the exact training budget and pixel cap used to produce the released official weights are not independently verified). **Data overlap is directly verified; its causal share of the model gap is not yet identified.**
+- **Counterfactual boundary**: Under the same greedy protocol, our decontaminated `step150` lifts Geometry3K `test_original` accuracy by `+8.99 pp`, while paired counterfactual accuracy `both(cf_k1, cf_k2)` on 158 CF-Geo items is **36/158 (`base_3b`) vs 34/158 (`step150`)** (`k1_only=12`, `k2_only=16`, `neither=96`; only `1/12` of `k1_only` matches the old answer). This motivates testing within the same training framework whether adding falsifiable perception rewards improves paired accuracy under diagram edits.
 
 ### 2. Decontaminated Shuffle-R1 Step-150 on 6 Public Benchmarks (8 Draws, 105,368 Rollouts)
 
-| Benchmark | Items (Draws) | Clean Step-150 | Paper 3B Base | Paper Shuffle-R1 3B | vs Base |
-|---|---:|---:|---:|---:|---:|
-| **MathVerse** | 3,940 (31,520) | **42.61%** | 34.77% | 44.20% | **+7.84 pp** |
-| **MathVision** | 3,040 (24,320) | **24.83%** | 21.94% | 26.80% | **+2.89 pp** |
-| **MathVista** | 1,000 (8,000) | **69.20%** | 58.40% | 70.40% | **+10.80 pp** |
-| **WeMath (Loose)** | 1,740 (13,920) | **58.58%** *(per-item 63.51%)* | 51.72% | 66.50% | **+6.86 pp** |
-| **HallusionBench** | 951 (7,608) | **67.98%** | 59.83% | 69.20% | **+8.15 pp** |
-| **ChartQA** | 2,500 (20,000) | **77.59%** | 73.08% | 79.90% | **+4.51 pp** |
-| **6-Benchmark Mean** | **13,171 (105,368)** | **56.80%** | **49.96%** | **59.50%** | **+6.84 pp** |
+> **Cross-protocol notice**: Local scores below use our local extractor/grader and offline adjudication (applied **only** to `Clean Step-150`, not to paper baselines), whereas paper columns come from the Shuffle-R1 paper (`Gemini 2.0 Flash 001` grader). We therefore report local strict, local adjudicated, and paper reference numbers side by side **without** subtracting a cross-protocol gain column.
 
-See [`docs/results.md`](docs/results.md) and [`docs/training.md`](docs/training.md) for full details and Track 1 S4/S5 status.
+| Benchmark | Items (Draws) | Clean Step-150 (Local Strict) | Clean Step-150 (Local Adjudicated) | Paper 3B Base *(ref)* | Paper Shuffle-R1 3B *(ref)* |
+|---|---:|---:|---:|---:|---:|
+| **MathVerse** | 3,940 (31,520) | 40.75% | **42.61%** *(+587)* | 34.77% | 44.20% |
+| **MathVision** | 3,040 (24,320) | 24.63% | **24.83%** *(+48)* | 21.94% | 26.80% |
+| **MathVista** | 1,000 (8,000) | 69.20% | **69.20%** | 58.40% | 70.40% |
+| **WeMath (Loose)** | 1,740 (13,920) | 58.56% | **58.58%** *(per-item 63.51%)* | 51.72% | 66.50% |
+| **HallusionBench** | 951 (7,608) | 67.98% | **67.98%** | 59.83% | 69.20% |
+| **ChartQA** | 2,500 (20,000) | 77.59% | **77.59%** | 73.08% | 79.90% |
+| **6-Benchmark Macro Mean** | **13,171 (105,368)** | **56.45%** | **56.80%** | 49.96% | 59.50% |
+
+See [`docs/results.md`](docs/results.md) and [`docs/training.md`](docs/training.md) for full details, resolution limits (`1M / 4M / 1M`), internal dev curve (`33.6% → 58.2% at step25 → 59.0% at step150`), and Track 1 S4/S5 honest boundaries (including that `rl_v5/seed1` under P1 has not yet surpassed the native-prompt `base_3b`).
 
 ---
 

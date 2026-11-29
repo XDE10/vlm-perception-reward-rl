@@ -24,6 +24,12 @@ def load_records(sources, annotations=None):
 
 
 def build(sources, annotations=None, repo_root=ROOT):
+    import importlib.util
+
+    if importlib.util.find_spec("math_verify") is None:
+        raise SystemExit(
+            "build_eval_sets requires the 'math-verify' package (install requirements/train-gpu.txt or `pip install math-verify`)."
+        )
     from src.evaluation.eval_sets import build_eval_sets
     from src.evaluation.public_sources import check_file, ledger, read_wrapper
 
@@ -32,7 +38,7 @@ def build(sources, annotations=None, repo_root=ROOT):
     problems = {n: check_file(Path(sources) / n, pins[n]) for n in names}
     problems = {n: p for n, p in problems.items() if p}
     if problems:
-        raise SystemExit("pinned sources do not match migration_manifest.json: %s" % problems)
+        raise SystemExit("pinned sources do not match configs/public_sources_ledger.json: %s" % problems)
     wrapper = {split: read_wrapper(Path(sources) / ("geometry3k/data/%s-00000-of-00001.parquet" % split))
                for split in ("validation", "test")}
     records = load_records(sources, annotations)

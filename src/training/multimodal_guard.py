@@ -34,6 +34,7 @@ class MultimodalAlignmentGuard:
         video = getattr(config, "video_token_id", None)
         self.video_id = None if video is None else int(video)
         self.checked = 0
+        self.skipped_cached = 0
         self.padded_rows = 0
         self.max_left_padding = 0
         self.handle = self.inner.register_forward_pre_hook(self._check, with_kwargs=True)
@@ -44,13 +45,44 @@ class MultimodalAlignmentGuard:
             expected = expected + 2 * (input_ids == self.video_id).to(dtype)
         return expected
 
+    def _has_visual_tokens(self, input_ids):
+        has_img = bool((input_ids == self.image_id).any().item())
+        has_vid = bool((input_ids == self.video_id).any().item()) if self.video_id is not None else False
+        return has_img or has_vid
+
     def _check(self, module, args, kwargs):
         import torch
 
         input_ids = kwargs.get("input_ids", args[0] if args else None)
         types = kwargs.get("mm_token_type_ids")
-        if input_ids is None or types is None or tuple(types.shape) != tuple(input_ids.shape):
-            return None  # e.g. cached decoding steps; nothing to compare
+        has_vision_payload = (
+            kwargs.get("pixel_values") is not None
+            or kwargs.get("pixel_values_videos") is not None
+        )
+        if input_ids is None:
+            if has_vision_payload or types is not None:
+                raise RuntimeError(
+                    "Multimodal forward missing input_ids while carrying visual inputs or mm_token_type_ids; "
+                    "cannot verify alignment (src/training/multimodal_guard.py, D33)."
+                )
+            self.skipped_cached += 1
+            return None
+
+        has_visual_toks = self._has_visual_tokens(input_ids)
+        if types is None:
+            if has_vision_payload or has_visual_toks:
+                raise RuntimeError(
+                    "Multimodal forward with visual inputs/placeholders is missing mm_token_type_ids; "
+                    "refusing silent pass (src/training/multimodal_guard.py, D33)."
+                )
+            self.skipped_cached += 1
+            return None
+
+        if tuple(types.shape) != tuple(input_ids.shape):
+            raise RuntimeError(
+                f"mm_token_type_ids shape {tuple(types.shape)} does not match input_ids shape "
+                f"{tuple(input_ids.shape)} (src/training/multimodal_guard.py, D33)."
+            )
         expected = self.expected_types(input_ids, types.dtype)
         if not torch.equal(expected, types):
             row = int((expected != types).any(dim=1).nonzero()[0])
@@ -71,8 +103,8 @@ class MultimodalAlignmentGuard:
         return None
 
     def stats(self):
-        return {"version": VERSION, "checked_forwards": self.checked, "left_padded_rows": self.padded_rows,
-                "max_left_padding": self.max_left_padding}
+        return {"version": VERSION, "checked_forwards": self.checked, "skipped_cached_forwards": self.skipped_cached,
+                "left_padded_rows": self.padded_rows, "max_left_padding": self.max_left_padding}
 
     def remove(self):
         self.handle.remove()
