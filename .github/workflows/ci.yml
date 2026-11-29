@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cpu-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU package & dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+      - name: Run zero-GPU doctor check
+        run: vlm-geo doctor
+      - name: Run core CPU unit tests
+        run: pytest -q
+      - name: Smoke-check Shuffle-R1 source bundle restore
+        run: vlm-geo prepare-shuffle --work-dir /tmp/shuffle-r1-ci-smoke

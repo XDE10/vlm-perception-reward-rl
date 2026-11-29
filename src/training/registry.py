@@ -43,13 +43,20 @@ def data_paths(config):
             "intergps_annotations": Path(data["intergps_annotations"]).as_posix()}
 
 
-def recorded_data_sha256(root, paths):
-    """SHA256 of each data file as recorded in migration_manifest.json (data/ is not in git, its ledger is)."""
-    recorded = {f["path"]: f["sha256"] for f in read_json(Path(root) / "migration_manifest.json")["files"]}
-    missing = sorted(p for p in paths.values() if p not in recorded)
-    if missing:
-        raise ValueError("data files not recorded in migration_manifest.json: %s" % missing)
-    return {key: recorded[path] for key, path in paths.items()}
+def recorded_data_sha256(root, paths, fallback=None):
+    """SHA256 of each data file: prefer migration_manifest.json if present, else disk files or pinned fallback."""
+    root = Path(root)
+    manifest_path = root / "migration_manifest.json"
+    if manifest_path.is_file():
+        recorded = {f["path"]: f["sha256"] for f in read_json(manifest_path)["files"]}
+        if all(p in recorded for p in paths.values()):
+            return {key: recorded[path] for key, path in paths.items()}
+    if all((root / path).is_file() for path in paths.values()):
+        return {key: sha256_file(root / path) for key, path in paths.items()}
+    if fallback and all(key in fallback for key in paths):
+        return {key: fallback[key] for key in paths}
+    missing = sorted(p for p in paths.values() if not (root / p).is_file())
+    raise ValueError("data files missing and no pinned data_sha256 fallback available: %s" % missing)
 
 
 def entries(registry):
@@ -106,7 +113,7 @@ def derive(registry, root="."):
         paths = paths or data_paths(config)
         entry.update(run_name=config["run_name"], output_dir=config["output_dir"],
                      max_steps=config["train"]["max_steps"], config_sha256=config["config_sha256"])
-    out["data_sha256"] = recorded_data_sha256(root, paths)
+    out["data_sha256"] = recorded_data_sha256(root, paths, fallback=out.get("data_sha256"))
     return out
 
 

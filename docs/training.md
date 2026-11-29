@@ -1,29 +1,41 @@
-# 协议 v3 训练与终评
+# 协议 v3 训练与评测指南
 
-所有试验组从同一个 Qwen2.5-VL-3B-Instruct 版本开始（`66285546d2b821cf421d4f5eb2576359d3770cd3`），冻结视觉模块，只训练语言侧 LoRA。协议统一输出 `<perception>`、`<think>` 和 `<answer>`。格式与答案分别计分，v5 额外奖励认证正事实，惩罚与认证事实冲突或能被几何证伪的断言，对 UNKNOWN 只给较小惩罚。
+所有实验组从同一锁定底座 `Qwen/Qwen2.5-VL-3B-Instruct`（`66285546d2b821cf421d4f5eb2576359d3770cd3`）起步，通过 [`src/training/lora_language.py`](../src/training/lora_language.py) 显式冻结全部视觉/投影参数，仅训练语言侧 LoRA（`r=16, α=32`）。
 
-[组别配置](../configs/experiments/arms.json)涵盖答案奖励、v4 稀疏 F1、v5 感知奖励、错配图事实和无图对照。批准数据为 609 条训练事实和 82 条验证事实。认证只覆盖图中部分事实，全文只报告认证范围内的感知指标。[S4 预注册](plan/S4预注册_20261110.md)
+## 1. 协议与奖励设计
 
-## 本地 Linux GPU
+- **统一输出格式**：`<perception>...</perception><think>...</think><answer>...</answer>`（[`src/training/protocol_v3.py`](../src/training/protocol_v3.py)）。
+- **`v5.1` 可证伪感知奖励**（[`src/rewards/perception_v5.py`](../src/rewards/perception_v5.py)）：
+  - 每条几何断言分为 `TRUE`（命中认证正事实）、`FALSE`（语法非法、与认证事实冲突或被平移/缩放不变 InterGPS 几何证伪器反驳）、`UNKNOWN`；
+  - `R_v5 = clip((TP - alpha * FALSE - beta * UNKNOWN) / |G+|, -1, 1)`，默认 `alpha = 1.0, beta = 0.1, max_claims = 24`；
+  - **D35 一致性门控**：若证伪器反驳了该图自身的认证正事实，自动对该图关闭对应检查家族，避免标注噪声误罚。
+- **对照矩阵**（[`configs/experiments/arms.json`](../configs/experiments/arms.json)）：`rl_ans`（纯答案）、`rl_v4`（旧版稀疏 F1）、`rl_v5`（主实验）、`rl_v5_placebo`（错配图伪标注对照）、`rl_blind`（无图盲训对照）。
 
-准备 Python 3.12、与 GPU 驱动对应的[依赖](../requirements/README.md)及[批准数据包](../data/README.md)。在仓库根目录检查和启动。
+## 2. 本地一键检查与训练
 
 ```bash
-python tools/verify_migration.py --full --data-root data
+# 1) CPU 零依赖自检
+vlm-geo doctor
+pytest -q
+
+# 2) 校验 S4 任务登记表
 python -m scripts.training.register_runs --check
-python -m scripts.training.train_rl --arm rl_v5 --seed 1 --smoke max_steps=2,num_generations=2,prompts_per_step=2,per_device_train_batch_size=2 --output-dir runs/smoke
+
+# 3) 2 步 GPU 冒烟测试（需按 data/README.md 准备本地批准数据包）
+bash scripts/run_train_v3.sh rl_v5 1 smoke
+
+# 4) 启动正式登记任务
+bash scripts/run_train_v3.sh rl_v5 1 full --model-path ./models/Qwen2.5-VL-3B-Instruct
 ```
 
-登记运行使用固定数据、配置和运行时，在 A100-SXM4-40GB 上执行。运行时为 vLLM。按依赖说明安装对应 GPU 环境。
+## 3. S4 / S5 当前实测状态（诚实边界）
 
-```bash
-python -m scripts.training.train_rl --registered configs/experiments/s4_runs_20261110.json --arm rl_v5 --seed 1
-```
+- **S4 训练**：12/12 正式任务全部完成 228 步并验签。
+- **S5 终评**：已核验 **67/117** 个条件（剩余 50 个待续跑），因此当前仅报告首种子正向趋势，不宣称九项主比较已统计显著通过：
+  - Geometry3K 原图（601 题）：V0 `9.15%` → `rl_ans/seed1` `16.81%` → `rl_v5/seed1` **`22.80%`**（`seed2` `19.97%`）
+  - 视觉必需子集 `test_vn`（388 题）：V0 `7.73%` → `rl_ans/seed1` `18.30%` → `rl_v5/seed1` **`22.68%`**
+  - `CF-Geo k=2`（158 题）：V0 `8.86%` → `rl_ans/seed1` `14.56%` → `rl_v5/seed1` **`18.99%`**
+  - `val82` 认证事实验证精度：V0 `7.44%` → `rl_ans/seed1` `6.41%` → `rl_v5/seed1` **`23.70%`**
+- **方法学审计披露**：`rl_v5` 训练末段全 UNKNOWN 合规输出占比升至 `8.5%–23.2%`，且 `rl_v5/seed3` 第 114 步续训后存在采样流偏移，全量 S5 完结后需同步报告剔除 `seed3` 的敏感性分析。
 
-可用 `--model-path` 指向固定 revision 的本地快照。续跑使用 `--resume` 指向完整 checkpoint，训练器核对源代码、包版本、模型和数据身份。历史任务以原训练提交和环境恢复。
-
-## Colab 与 S5
-
-[Colab 指南](../colab/README.md)提供 `preflight`、`v0`、`pilot`、`train` 和 `final-eval`。S5 使用 S4 的已核验最终 adapter 与 V0，报告认证感知、CF-Geo 读图和 Geometry3K 视觉必需子集三类主终点。[S3 评测设计](plan/S3设计_20261109.md)
-
-历史 S4 共 12 个正式任务、每个 228 步。S5 最近核验 67/117 个条件，继续同一批预测时使用原提交 `2bc87709bc30578441b7c08f38e0477b96002b26` 及原环境、数据和 Drive 目录。[S5 恢复记录](https://github.com/XDE10/vlm-perception-reward-rl/blob/e2a4919326a1125eabe942ecfe10729f03aa3120/reports/shuffle_r1_cpu_data_freeze_20261115/s5-resume-verification.json)
+Shuffle-R1 单卡训练与公开基准评测详见 [`shuffle_r1/README.md`](../shuffle_r1/README.md) 与 [`docs/results.md`](results.md)。

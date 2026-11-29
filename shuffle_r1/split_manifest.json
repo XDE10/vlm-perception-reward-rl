@@ -41,7 +41,7 @@
   "largest_prompt_tokens": 1660,
   "rows_manifest_sha256": "beb5ac50c64fb336f56de309b9bd3a0f5f1e4db7f1372586ac88a291f1d2a0aa",
   "processor": {
-    "model": "/content/shuffle-r1-formal/model-snapshot",
+    "model": "Qwen/Qwen2.5-VL-3B-Instruct",
     "revision": "66285546d2b821cf421d4f5eb2576359d3770cd3",
     "min_pixels": 262144,
     "max_pixels": 1000000,

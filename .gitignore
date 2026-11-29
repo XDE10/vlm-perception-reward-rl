@@ -14,6 +14,8 @@ Thumbs.db
 
 /data/*
 !/data/README.md
+/models/
+/outputs/
 /runs/
 /reports/
 /backups/

@@ -1,0 +1,15 @@
+# GPU environment for Protocol v3 GRPO training and CF-Geo / visual-dependence evaluation.
+# Install CUDA-matched torch/torchvision first for your driver, then:
+#   pip install -r requirements/train-gpu.txt
+transformers>=4.49
+trl>=0.15
+peft>=0.14
+accelerate>=1.0
+datasets>=3.0
+huggingface-hub>=0.26
+math-verify>=0.7
+sympy>=1.13
+pillow>=10.0
+numpy>=1.24
+pyarrow>=14.0
+pyyaml>=6.0

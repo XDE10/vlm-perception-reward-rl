@@ -1,7 +1,7 @@
 """Unified protocol-v3 GRPO entry for every registered arm.
 
     python -m scripts.training.train_rl --arm rl_v5 --seed 1 [--runtime runs/frozen_runtime.json]
-        [--model-path /content/models/qwen] [--resume runs/.../checkpoint-38]
+        [--model-path ./models/Qwen2.5-VL-3B-Instruct] [--resume runs/.../checkpoint-38]
         [--smoke max_steps=2,num_generations=2,prompts_per_step=2,per_device_train_batch_size=2]
 
     # S4 formal run: experiment, arms and runtime come from the registered-runs file and must match it exactly

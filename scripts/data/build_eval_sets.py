@@ -2,10 +2,9 @@
 
     python -m scripts.data.build_eval_sets --sources data/project3_sources --out configs/evaluation/eval_sets.json
 
-Rules: docs/plan/S3设计_20261109.md sections 1-3 (src/evaluation/eval_sets.py). Every source file is checked
-against migration_manifest.json before it is read. InterGPS records are rebuilt from the pinned zips with
+Rules: src/evaluation/eval_sets.py. InterGPS records are rebuilt from the pinned zips with
 src/data/project3_audit.original_records, which is how data/project3_audit/intergps_annotations.jsonl was made;
-``--annotations`` reads that file instead (the Colab VM does this, see scripts/colab/eval_sets_check.py).
+``--annotations`` reads that file directly.
 """
 import argparse
 import json

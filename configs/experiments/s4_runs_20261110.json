@@ -1,7 +1,6 @@
 {
   "schema": "p3-registered-runs-v1",
   "name": "s4_20261110",
-  "preregistration": "docs/plan/S4预注册_20261110.md",
   "protocol": "perception-think-answer-v3-p1-20261109",
   "decisions": {
     "path": "configs/experiments/s3_decisions_20261110.json",
@@ -28,11 +27,9 @@
   "evaluate": "final",
   "checkpoints": {
     "save_steps": 38,
-    "drive_remote": "mydrive:",
-    "drive_base": "ColabProjects/vlm-perception-reward-rl",
-    "drive_dir": "s4/{experiment}/{arm}/seed{seed}",
-    "verified_marker": "DRIVE_VERIFIED.json",
-    "keep_full_checkpoints_on_drive": 1
+    "storage_dir": "outputs/s4/{experiment}/{arm}/seed{seed}",
+    "verified_marker": "VERIFIED.json",
+    "keep_full_checkpoints": 1
   },
   "pilot": {
     "seed": 1,
