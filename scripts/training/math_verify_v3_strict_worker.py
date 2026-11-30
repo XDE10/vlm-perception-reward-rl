@@ -16,19 +16,25 @@ def relation_answer(s):
 
 
 def check(data):
-    values=boxes(data['output']);reference=str(data['reference'])
+    reference=str(data['reference'])
+    if relation_answer(reference):
+        return {'correct':None,'status':'unsupported_reference'}
+    config=[LatexExtractionConfig()]
+    gold=parse(r'\boxed{'+reference+'}',extraction_config=config,extraction_mode='first_match',parsing_timeout=0)
+    if not gold or not any(not isinstance(x,str) for x in gold):
+        return {'correct':None,'status':'unparsed_reference'}
+    if data["output"] is None:
+        return {"correct":False,"status":"no_answer"}
+    values=boxes(data['output'])
     if not values:raise ValueError('missing_box')
-    if relation_answer(reference) or any(relation_answer(v) for v in values):
+    if any(relation_answer(v) for v in values):
         return {'correct':False,'status':'relational_answer_requires_task_aware_manual_review',
             'classification':'unsupported_for_automatic_admission_not_proven_wrong',
             'reason':'Do not approve inequalities/equations solely from generic expression equivalence.'}
     if len(set(re.sub(r'\s+','',v) for v in values))>1:
         return {'correct':False,'status':'multiple_distinct_boxes_require_manual_collection_review',
             'classification':'may_be_valid_set_or_tuple_not_proven_wrong'}
-    config=[LatexExtractionConfig()]
-    gold=parse(r'\boxed{'+reference+'}',extraction_config=config,extraction_mode='first_match',parsing_timeout=0)
     preds=[parse(r'\boxed{'+v+'}',extraction_config=config,extraction_mode='first_match',parsing_timeout=0) for v in values]
-    if not gold or not any(not isinstance(x,str) for x in gold):raise ValueError('unparsed_reference')
     if any(not p or not any(not isinstance(x,str) for x in p) for p in preds):raise ValueError('unparsed_prediction')
     correct=all(verify(gold,p,timeout_seconds=0) for p in preds)
     return {'correct':correct,'status':'equivalent' if correct else 'mismatch',

@@ -29,6 +29,8 @@ bash scripts/run_train_v3.sh rl_v5 1 smoke
 bash scripts/run_train_v3.sh rl_v5 1 full --model-path ./models/Qwen2.5-VL-3B-Instruct
 ```
 
+Protocol v3 的新 checkpoint 会写入训练状态、PEFT 权重、optimizer、scheduler、RNG 和运行身份的 SHA-256 清单。续训时会核对目录步数、预算、运行身份和清单，训练达到配置步数后才发布 `final`。冻结历史断点仍受原有源码身份匹配规则约束。
+
 ## 3. S4 / S5 当前实测状态与方法学红线
 
 - **S4 训练**：12/12 正式任务全部完成 228 步并验签。
@@ -63,5 +65,7 @@ bash scripts/run_train_v3.sh rl_v5 1 full --model-path ./models/Qwen2.5-VL-3B-In
 - **验收判定为 `inconclusive`。** 原生提示下，`rl_v5/seed1` 对 `rl_ans/seed1` 的成对差为 **+1.27 个百分点**（95% CI **[−3.14, +5.56]**，配对置换 `p=0.770`），对 V0 的成对差为 **+1.90 个百分点**（95% CI **[−2.53, +6.37]**）。原图护栏通过，两项区间下限分别为 −0.65 和 −1.84 个百分点。主比较未达扩训门槛，区间也尚未排除 +5 个百分点的收益。该结果用于解释跨提示分数，不替代 S5 预注册比较家族的验收。
 
 归档 SHA-256：`candidate_a_summary.json` 为 `f6376425f935070ada5d9ae5df76aca258769dd26da46afc0802479aa707e0e3`，`decision.json` 为 `887d5c5c87d9246fc1b88301638227ae8b5ec53146bc90a424d83d3fe774d6cb`。
+
+**CPU 离线复核。** 对原归档 5,502 条预测重判后，六格原图各有同一道 `test:376` 的参考答案不可解析。上表保留归档口径。复核口径下，六格原图答对数保持一致，可判分母均为 600。CF-Geo 主比较仍为 +1.27 个百分点（95% CI [−3.14, +5.56]），原图护栏区间下限为 −0.66 和 −1.83 个百分点，预设判定仍为 `inconclusive`。
 
 Shuffle-R1 单卡训练与公开基准评测详见 [`shuffle_r1/README.md`](../shuffle_r1/README.md) 与 [`docs/results.md`](results.md)。

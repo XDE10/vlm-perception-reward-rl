@@ -411,7 +411,7 @@ def _preflight_cached_condition(cdir: Path, expected_id: dict, items: list[dict]
     actual_ids = [r.get("item") for r in rows]
     if actual_ids != expected_ids:
         raise RuntimeError(f"Cached prediction items mismatch in {cdir}; refusing to reuse.")
-    if any(r.get("infra_error") or r.get("correct") is None for r in rows):
+    if any(r.get("infra_error") or r.get("correct") is None or r.get("old_infra_error") for r in rows):
         raise RuntimeError(f"Cached predictions in {cdir} contain unresolved infra_error rows; refusing to reuse.")
     return rows
 
@@ -500,6 +500,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out_model.mkdir(parents=True, exist_ok=True)
     metrics = {}
+    incomplete = False
     try:
         for cname in wanted:
             items, cond_code = cond_specs[cname]
@@ -526,6 +527,7 @@ def main(argv: list[str] | None = None) -> int:
                 _atomic_write_text(pred_file, pred_content)
                 pred_sha = sha256_file(pred_file)
                 verr = sum(1 for r in rows if r.get("infra_error") or r.get("correct") is None)
+                old_verr = sum(bool(r.get("old_infra_error")) for r in rows)
                 meta_payload = {
                     "schema": RUN_META_SCHEMA,
                     "identity": expected_ids_map[cname],
@@ -534,7 +536,8 @@ def main(argv: list[str] | None = None) -> int:
                     "n_planned": len(items),
                     "n_evaluated": len(rows) - verr,
                     "verifier_errors": verr,
-                    "completed": (len(rows) == len(items) and verr == 0),
+                    "old_answer_verifier_errors": old_verr,
+                    "completed": (len(rows) == len(items) and verr == 0 and old_verr == 0),
                     "published_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 }
                 _atomic_write_text(meta_file, json.dumps(meta_payload, ensure_ascii=False, indent=2) + "\n")
@@ -543,6 +546,8 @@ def main(argv: list[str] | None = None) -> int:
             eval_rows = [r for r in rows if not r.get("infra_error") and r["correct"] is not None]
             n_eval = len(eval_rows)
             verr = n - n_eval
+            old_verr = sum(bool(r.get("old_infra_error")) for r in rows)
+            incomplete |= n != len(items) or bool(verr or old_verr)
             correct = sum(1 for r in eval_rows if r["correct"])
             entry = {
                 "n": n,
@@ -554,6 +559,7 @@ def main(argv: list[str] | None = None) -> int:
                 "truncated_rate": round(sum(1 for r in rows if r["truncated"]) / n, 6) if n else 0.0,
             }
             if cname == "cf_k2":
+                entry["old_answer_verifier_errors"] = old_verr
                 old_eval = [r for r in rows if r.get("old_answer_only") is not None]
                 old_only = sum(1 for r in old_eval if r.get("old_answer_only"))
                 entry["old_answer_only"] = old_only
@@ -593,7 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     if model is not None:
         del model, processor
         gc.collect()
-    return 0
+    return int(incomplete)
 
 
 if __name__ == "__main__":

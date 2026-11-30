@@ -15,7 +15,7 @@ from pathlib import Path
 
 from src.data.intergps_index import Geometry
 from src.data.perception_v4 import scoped_score
-from src.rewards.answer import AnswerVerifier, INFRA_ERROR_STATUSES, VerifierPoolError
+from src.rewards.answer import AnswerVerifier, INFRA_ERROR_STATUSES, UNGRADABLE_REFERENCE_STATUSES, VerifierPoolError
 from src.rewards.perception_v5 import V5Config, score_v5
 from src.training.protocol_v3 import PROTOCOL, extract_answer, format_reward, parse_completion
 
@@ -25,6 +25,8 @@ DEFAULT_BREAKER_ERROR_RATE = 0.10
 DEFAULT_BREAKER_CONSECUTIVE_BATCHES = 3
 V5_FIELDS = ["reward", "status", "tp", "false", "unknown", "chunks", "unique", "recall", "verified_precision",
              "false_reasons", "gated"]
+REWARD_COLUMNS = ("reference_answer", "sample_id", "original_id", "meta_source", "gold_reward", "neg_reward",
+                  "geom_reward", "gold_own", "neg_own", "geom_own")
 
 
 def completion_text(completion):
@@ -59,7 +61,7 @@ class RewardBank:
         self._consecutive_infra_error_batches = 0
         self._lock = threading.Lock()
         self._geometry = {}
-        self._cache_key, self._cache = None, None
+        self._cached_completions, self._cache_key, self._cache = None, None, None
         self.calls = 0
 
     def reward_funcs(self):
@@ -76,18 +78,18 @@ class RewardBank:
 
     def compute(self, completions, kw):
         texts = [completion_text(c) for c in completions]
-        key = (id(completions), hashlib.sha1("\x00".join(texts).encode()).hexdigest())
-        if key == self._cache_key:
-            return self._cache
         n = len(texts)
-        columns = ["reference_answer", "sample_id", "original_id", "meta_source", "gold_reward", "neg_reward",
-                   "geom_reward", "gold_own", "neg_own", "geom_own"]
-        for column in columns:
+        for column in REWARD_COLUMNS:
             if len(kw.get(column, [])) != n:
                 raise ValueError(f"reward metadata misaligned for column {column}")
-        answers = [extract_answer(t)[0] for t in texts]
         state = kw.get("trainer_state")
         step = getattr(state, "global_step", None)
+        ids = kw.get("completion_ids")
+        lengths = tuple(map(len, ids)) if ids is not None else None
+        key = (tuple(texts), step, lengths, tuple(tuple(kw[column]) for column in REWARD_COLUMNS))
+        if completions is self._cached_completions and key == self._cache_key:
+            return self._cache
+        answers = [extract_answer(t)[0] for t in texts]
         submitted = sum(1 for a in answers if a is not None and str(a).strip())
         try:
             verdicts = self.verifier.verify_many(answers, kw["reference_answer"])
@@ -102,7 +104,9 @@ class RewardBank:
                 "time": time.time(),
             })
             raise RuntimeError(f"Verifier infrastructure breaker tripped before TRL update: {exc}") from exc
-        ids = kw.get("completion_ids")
+        for sample_id, verdict in zip(kw["sample_id"], verdicts, strict=True):
+            if verdict.get("status") in UNGRADABLE_REFERENCE_STATUSES:
+                raise ValueError(f"Ungradable training reference at {sample_id}: {verdict['status']}")
         records = []
         infra_errors = 0
         for i, text in enumerate(texts):
@@ -134,7 +138,7 @@ class RewardBank:
                 "original_id": kw["original_id"][i],
                 "meta_source": kw["meta_source"][i],
                 "completion": text,
-                "completion_tokens": len(ids[i]) if ids is not None else None,
+                "completion_tokens": lengths[i] if lengths is not None else None,
                 "protocol_ok": parsed["protocol_ok"],
                 "answer": {"extracted": answers[i], "correct": None if infra else bool(v_item.get("correct")),
                            "infra_error": infra, "status": v_item.get("status"),
@@ -178,7 +182,7 @@ class RewardBank:
                 }
                 self._write_breaker_diagnostic(diag)
                 raise RuntimeError(f"Verifier infrastructure breaker tripped before TRL update: {json.dumps(diag)}")
-        self._cache_key, self._cache = key, records
+        self._cached_completions, self._cache_key, self._cache = completions, key, records
         return records
 
     def _write_breaker_diagnostic(self, diagnostic):

@@ -12,9 +12,16 @@ SOURCE = "1a7fb4b67e02a6b41cde437d7edc074ddd5a22e6"
 SOURCE_BRANCH = "g4-logical-batch-prep-20261115"
 
 
+def stream_digest(stream, algorithm="sha256"):
+    digest = hashlib.new(algorithm)
+    for block in iter(lambda: stream.read(1 << 20), b""):
+        digest.update(block)
+    return digest.hexdigest()
+
+
 def digest(path, algorithm="sha256"):
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, algorithm).hexdigest()
+        return stream_digest(stream, algorithm)
 
 
 def restore_source(work):

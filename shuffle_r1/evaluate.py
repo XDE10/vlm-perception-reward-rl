@@ -11,7 +11,10 @@ import time
 from types import SimpleNamespace
 import zipfile
 
-from run import restore_source
+if __package__:
+    from .run import digest as file_digest, restore_source, stream_digest
+else:
+    from run import digest as file_digest, restore_source, stream_digest
 
 
 def sha(data):
@@ -32,10 +35,6 @@ ARCHIVE_SHA="0d6ba711f1ba15ba9ed4c4862458d151dcf4726fdc8a326a34cfa1e333268ac8"
 ARCHIVE_BYTES=2430433618
 SUITE_FOLDER={key:("ChartQA_test" if key=="chartqa" else key) for key in COUNTS}
 
-
-def file_digest(path):
-    with path.open("rb") as f:
-        return hashlib.file_digest(f,"sha256").hexdigest()
 
 def verify_dataset_archive(path,data,suites):
     """Bind exact pinned ZIP and selected extracted trees, refuse stale/additional files."""
@@ -85,7 +84,7 @@ def verify_dataset_archive(path,data,suites):
                 if local.stat().st_size!=item.file_size:
                     raise ValueError(f"staged data length mismatch {rel}")
                 with z.open(item) as entry:
-                    wanted=hashlib.file_digest(entry,"sha256").hexdigest()
+                    wanted=stream_digest(entry)
                 if file_digest(local)!=wanted:
                     raise ValueError(f"staged data differs bytewise from frozen ZIP: {rel}")
                 manifest.append({"path":rel,"bytes":item.file_size,"sha256":wanted})

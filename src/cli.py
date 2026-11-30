@@ -428,6 +428,13 @@ def cmd_score_probe(args: argparse.Namespace) -> int:
             pb = dir_b / cond / "predictions.jsonl"
             rows_a, order_a, err_a = _load_probe_jsonl(pa, require_reference=(strict or require_meta))
             rows_b, order_b, err_b = _load_probe_jsonl(pb, require_reference=(strict or require_meta))
+            old_err_a, old_err_b = (sum(bool(row.get("old_infra_error")) for row in rows.values())
+                                    if cond == "cf_k2" else 0 for rows in (rows_a, rows_b))
+            if old_err_a or old_err_b:
+                msg = f"{cond}: unresolved old-answer verifier errors (A={old_err_a}, B={old_err_b}); diagnostic incomplete"
+                if strict:
+                    raise ValueError(msg)
+                all_warnings.append(msg)
             proto_ok, warns, ma, mb = _verify_condition_meta(dir_a, dir_b, cond, order_a, order_b, require_meta, strict)
             metas_a[cond] = ma
             metas_b[cond] = mb
@@ -465,7 +472,9 @@ def cmd_score_probe(args: argparse.Namespace) -> int:
                 "n": len(valid_items),
                 "verifier_errors_a": err_a,
                 "verifier_errors_b": err_b,
-                "incomplete": incomplete,
+                "old_answer_verifier_errors_a": old_err_a,
+                "old_answer_verifier_errors_b": old_err_b,
+                "incomplete": incomplete or bool(old_err_a or old_err_b),
                 "protocol_verified": proto_ok,
                 "acc_a": round(pr["a"], 6) if pr["defined"] else None,
                 "acc_b": round(pr["b"], 6) if pr["defined"] else None,
@@ -548,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("train-shuffle", help="Run single-GPU Shuffle-R1 training (forwards flags to shuffle_r1/run.py train)")
 
     args, extra = parser.parse_known_args(argv)
+    if extra and args.command in {"doctor", "score-probe"}:
+        parser.error("unrecognized arguments: " + " ".join(extra))
     if args.command == "doctor":
         return cmd_doctor(args)
     if args.command == "score-probe":

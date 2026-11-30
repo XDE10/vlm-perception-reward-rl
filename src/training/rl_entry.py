@@ -24,6 +24,7 @@ from src.training.rl_rewards import RewardBank
 
 ROOT = Path(__file__).resolve().parents[2]
 IDENTITY_SCHEMA = "rl-run-identity-v1"
+CHECKPOINT_MANIFEST = "checkpoint_manifest.json"
 DEFAULT_RUNTIME = {"generation_backend": "hf", "vllm_gpu_memory_utilization": 0.3, "vllm_max_model_length": 4096,
                    "vision_cache": False, "per_device_train_batch_size": None, "gradient_checkpointing": None,
                    "source": "default (no preflight decision file)"}
@@ -279,6 +280,41 @@ def data_sha256(config, root):
     }
 
 
+def checkpoint_files(folder, max_steps):
+    """Check the layout produced by the single-device PEFT Trainer."""
+    if not folder.name.startswith("checkpoint-") or not folder.name[11:].isdigit():
+        raise ValueError(f"Expected a checkpoint-<step> directory: {folder}")
+    step = int(folder.name[11:])
+    required = {"adapter_config.json", "optimizer.pt", "scheduler.pt", "rng_state.pth",
+                "trainer_state.json", "run_identity.json"}
+    weights = {name for name in ("adapter_model.safetensors", "adapter_model.bin")
+               if (folder / name).is_file()}
+    if len(weights) != 1:
+        raise ValueError(f"Expected exactly one PEFT adapter weight file in {folder}")
+    files = required | weights
+    missing = sorted(name for name in files if not (folder / name).is_file() or not (folder / name).stat().st_size)
+    if missing:
+        raise ValueError(f"Incomplete checkpoint {folder}: missing or empty {missing}")
+    state = json.loads((folder / "trainer_state.json").read_text(encoding="utf-8"))
+    if not 0 < step <= max_steps or state.get("global_step") != step or state.get("max_steps") != max_steps:
+        raise ValueError(f"Checkpoint step or budget mismatch: {folder}")
+    return files
+
+
+def validate_resume_checkpoint(folder, max_steps):
+    files = checkpoint_files(folder, max_steps)
+    identity = json.loads((folder / "run_identity.json").read_text(encoding="utf-8"))
+    manifest = folder / CHECKPOINT_MANIFEST
+    if identity.get("checkpoint_payload_manifest") and not manifest.is_file():
+        raise ValueError(f"Missing checkpoint payload manifest: {folder}")
+    if manifest.exists():
+        expected = json.loads(manifest.read_text(encoding="utf-8"))
+        actual = {name: sha256_file(folder / name) for name in sorted(files)}
+        if expected != actual:
+            raise ValueError(f"Checkpoint payload checksum mismatch: {folder}")
+    return identity
+
+
 def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=None, processor=None,
         extra_reward_funcs=None, registered=None):
     """``registered``: the expectation from ``src.training.registry.expectation`` for a formal (registered) run; the
@@ -324,11 +360,12 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
             local_snapshot = verify_pinned_local_model(model_path, config, root=root, registered=registered)
         else:
             local_snapshot = local_model_snapshot_identity(model_path)
+    prior = None
     if resume:
-        prior_early = json.loads((Path(resume) / "run_identity.json").read_text(encoding="utf-8"))
+        prior = validate_resume_checkpoint(Path(resume), config["train"]["max_steps"])
         if local_snapshot is not None:
-            prior_snap = prior_early.get("model_local_snapshot_sha256")
-            if prior_early.get("model_local_path") and not prior_snap:
+            prior_snap = prior.get("model_local_snapshot_sha256")
+            if prior.get("model_local_path") and not prior_snap:
                 raise ValueError("Legacy checkpoint lacks model_local_snapshot_sha256; cannot verify local resume")
             if prior_snap and prior_snap != local_snapshot["snapshot_sha256"]:
                 raise ValueError(
@@ -361,6 +398,7 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
         cache = FrozenVisionCache(model)
     identity = {
         "schema": IDENTITY_SCHEMA,
+        "checkpoint_payload_manifest": CHECKPOINT_MANIFEST,
         "config_sha256": config["config_sha256"],
         "config": config,
         "runtime": {k: v for k, v in runtime.items() if k not in {"measured", "notes"}},
@@ -380,8 +418,7 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
         "model_local_snapshot": local_snapshot,
     }
     identity_path = out / "run_identity.json"
-    if resume:
-        prior = json.loads((Path(resume) / "run_identity.json").read_text(encoding="utf-8"))
+    if prior is not None:
         changed = [k for k in identity if k != "git_commit" and prior.get(k) != identity[k]]
         if changed:
             raise ValueError(f"Checkpoint identity mismatch in {changed}; start a new output directory")
@@ -403,12 +440,15 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
 
     class IdentityCallback(TrainerCallback):
         def on_save(self, args, state, control, **kwargs):
-            target = Path(args.output_dir) / f"checkpoint-{state.global_step}" / "run_identity.json"
-            target.parent.mkdir(parents=True, exist_ok=True)
+            folder = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+            target = folder / "run_identity.json"
             target.write_text(json.dumps(identity, ensure_ascii=False, indent=2), encoding="utf-8")
-            # HF Trainer calls on_save after the checkpoint files are written; with the identity in place the
-            # checkpoint directory is complete and safe to archive.
-            print(json.dumps({"event": "checkpoint_saved", "step": state.global_step, "path": str(target.parent),
+            files = checkpoint_files(folder, config["train"]["max_steps"])
+            pending = folder / (CHECKPOINT_MANIFEST + ".tmp")
+            pending.write_text(json.dumps({name: sha256_file(folder / name) for name in sorted(files)}, indent=2),
+                               encoding="utf-8")
+            pending.replace(folder / CHECKPOINT_MANIFEST)
+            print(json.dumps({"event": "checkpoint_saved", "step": state.global_step, "path": str(folder),
                               "config_sha256": config["config_sha256"]}), flush=True)
 
     class ProgressCallback(TrainerCallback):
@@ -440,6 +480,9 @@ def run(config, root=ROOT, runtime=None, model_path=None, resume=None, model=Non
         guard.remove()
         # written on failure too, so a stopped run still shows its last logged steps
         (out / "log_history.json").write_text(json.dumps(trainer.state.log_history, indent=1), encoding="utf-8")
+    if trainer.state.global_step != config["train"]["max_steps"]:
+        raise RuntimeError(f"Training stopped at step {trainer.state.global_step}; "
+                           f"expected {config['train']['max_steps']} before publishing final")
     trainer.save_model(str(out / "final"))
     processor.save_pretrained(str(out / "final"))
     summary = {
