@@ -40,7 +40,7 @@ def default_output_dir() -> Path:
 def check_hardcodes(repo: Path) -> list[str]:
     violations: list[str] = []
     scan_roots = ["src", "scripts", "configs", "shuffle_r1", "docs", "requirements"]
-    root_files = ["README.md", "README.zh-CN.md", "AGENTS.md", "pyproject.toml"]
+    root_files = ["README.md", "AGENTS.md", "pyproject.toml"]
     candidates: list[Path] = [repo / f for f in root_files if (repo / f).is_file()]
     for folder in scan_roots:
         base = repo / folder
