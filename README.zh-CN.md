@@ -109,6 +109,8 @@ vlm-geo eval-probe --model base_3b --conditions cf_original,cf_k2 --max-items 16
 vlm-geo score-probe outputs/cfgeo_probe/official_shuffle_3b outputs/cfgeo_probe/base_3b
 ```
 
+原图、盲图和换图三种全量探针各评测 600 道 Geometry3K 题。固定排除清单将 `test:376` 登记为不可判，缓存和严格比对都会核对这份清单。已有缓存沿用旧协议，可使用新输出名或 `--overwrite` 按当前协议重新生成。 [排除清单](configs/evaluation/probe_ungradable.json)
+
 ### 3. 路线一：协议 v3 GRPO 训练
 
 ```bash

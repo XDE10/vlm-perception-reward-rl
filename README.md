@@ -108,6 +108,8 @@ vlm-geo eval-probe --model base_3b --conditions cf_original,cf_k2 --max-items 16
 vlm-geo score-probe outputs/cfgeo_probe/official_shuffle_3b outputs/cfgeo_probe/base_3b
 ```
 
+Full original, blind, and swap probes score 600 Geometry3K questions each. The pinned exclusion registry records `test:376` as ungradable and is included in cache and comparison metadata. Existing caches use the earlier protocol. Use a new output name or `--overwrite` to regenerate them under the current protocol. [Exclusion registry](configs/evaluation/probe_ungradable.json)
+
 ### 3. Protocol v3 GRPO Training (Track 1)
 
 ```bash

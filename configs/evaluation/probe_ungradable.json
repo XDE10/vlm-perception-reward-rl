@@ -1,0 +1,10 @@
+{
+  "schema": "cfgeo-probe-ungradable-v1",
+  "geometry3k_test": {
+    "test:376": {
+      "cluster": "798fed701c748766f5f3301af170e4201ced1f89f35d2419932d5fa085225f57",
+      "answer": "\\angle 3 \\cong \\angle Z",
+      "reason": "unparsed_reference"
+    }
+  }
+}

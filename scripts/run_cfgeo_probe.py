@@ -47,7 +47,8 @@ SHUFFLE_SYSTEM_PROMPT = (
 
 ALL_CONDITIONS = ("cf_original", "cf_k1", "cf_k2", "test_original", "test_blind", "test_swap")
 RUN_META_SCHEMA = "cfgeo-probe-run-meta-v1"
-PROBE_IMPL_VERSION = "cfgeo-probe-v2-20261129"
+PROBE_IMPL_VERSION = "cfgeo-probe-v3-pinned-reference-exclusions"
+TEST_CONDITIONS = ("test_original", "test_blind", "test_swap")
 LOCAL_MODEL_PATTERNS = (
     "*.safetensors",
     "*.bin",
@@ -356,6 +357,7 @@ def _expected_condition_identity(
     sources_digests: dict[str, str],
     specs_digests: dict[str, str],
     verifier_version: str,
+    known_ungradable_ids: tuple[str, ...] = (),
 ) -> dict:
     return {
         "schema": RUN_META_SCHEMA,
@@ -364,6 +366,7 @@ def _expected_condition_identity(
         "condition": cname,
         "max_items": args.max_items,
         "n_planned": len(items),
+        "known_ungradable_ids": list(known_ungradable_ids),
         "item_ids_sha256": _sha256_text(json.dumps([it["id"] for it in items], separators=(",", ":"))),
         "prompt_sha256": _sha256_text(SHUFFLE_SYSTEM_PROMPT),
         "decoding": {
@@ -377,6 +380,19 @@ def _expected_condition_identity(
         "sources_sha256": sources_digests,
         "specs_sha256": specs_digests,
     }
+
+
+def exclude_known_ungradable(items: list[dict], registry: dict) -> tuple[list[dict], tuple[str, ...]]:
+    if registry.get("schema") != "cfgeo-probe-ungradable-v1":
+        raise ValueError("Invalid probe exclusion registry schema")
+    exclusions = registry["geometry3k_test"]
+    by_id = {item["id"]: item for item in items}
+    for item_id, entry in exclusions.items():
+        item = by_id.get(item_id)
+        if (item is None or item["cluster"] != entry["cluster"] or item["answer"] != entry["answer"]
+                or item.get("answer_set") or entry["reason"] != "unparsed_reference"):
+            raise ValueError(f"Known ungradable reference no longer matches pinned source: {item_id}")
+    return [item for item in items if item["id"] not in exclusions], tuple(sorted(exclusions))
 
 
 def _preflight_cached_condition(cdir: Path, expected_id: dict, items: list[dict]) -> list[dict] | None:
@@ -440,18 +456,21 @@ def main(argv: list[str] | None = None) -> int:
     sources_digests = ensure_geometry3k(args.sources)
     eval_spec_path = ROOT / "configs" / "evaluation" / "eval_sets.json"
     cfgeo_spec_path = ROOT / "configs" / "evaluation" / "cfgeo.json"
+    ungradable_path = ROOT / "configs" / "evaluation" / "probe_ungradable.json"
     specs_digests = {
         "configs/evaluation/eval_sets.json": sha256_file(eval_spec_path),
         "configs/evaluation/cfgeo.json": sha256_file(cfgeo_spec_path),
+        "configs/evaluation/probe_ungradable.json": sha256_file(ungradable_path),
     }
     spec = json.loads(eval_spec_path.read_text(encoding="utf-8"))
     cf = cfgeo_items(cfgeo_spec_path, args.sources)
     test_all = wrapper_items(args.sources, "test")
     swap_pool = {it["id"]: it for it in test_all}
-    test = test_all
+    registry = json.loads(ungradable_path.read_text(encoding="utf-8"))
+    test, exclusions = exclude_known_ungradable(test_all, registry)
     if args.max_items is not None:
         cf = cf[: args.max_items]
-        test = test_all[: args.max_items]
+        test = test[: args.max_items]
 
     swap_map = spec["swap"]
     test_vn_ids = set(spec["test_vn"])
@@ -479,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     for cname in wanted:
         items, _ = cond_specs[cname]
         expected_id = _expected_condition_identity(
-            cname, items, model_id, args, sources_digests, specs_digests, VERIFIER_VERSION
+            cname, items, model_id, args, sources_digests, specs_digests, VERIFIER_VERSION,
+            known_ungradable_ids=exclusions if cname in TEST_CONDITIONS else (),
         )
         expected_ids_map[cname] = expected_id
         cdir = out_model / cname
@@ -552,6 +572,7 @@ def main(argv: list[str] | None = None) -> int:
             entry = {
                 "n": n,
                 "evaluated": n_eval,
+                "known_ungradable_ids": expected_ids_map[cname]["known_ungradable_ids"],
                 "verifier_errors": verr,
                 "correct": correct,
                 "acc": round(correct / n_eval, 6) if n_eval else None,
