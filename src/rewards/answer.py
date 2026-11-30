@@ -15,6 +15,7 @@ affect grading should note these permissive stripping rules.
 """
 import concurrent.futures as cf
 import multiprocessing as mp
+from multiprocessing.connection import wait as wait_for_exit
 import re
 import time
 
@@ -117,37 +118,43 @@ class AnswerVerifier:
         return self._pool
 
     def _reap_pool(self, pool, kill_workers=False):
-        procs = list((getattr(pool, "_processes", None) or {}).values())
+        if not kill_workers:
+            pool.shutdown(wait=True, cancel_futures=True)
+            return
+        procs = {proc.sentinel: proc for proc in (getattr(pool, "_processes", None) or {}).values()}
+        manager = getattr(pool, "_executor_manager_thread", None)
+        deadline = time.monotonic() + 4.0
         try:
-            pool.shutdown(wait=not kill_workers, cancel_futures=True)
+            pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass
-        if kill_workers:
-            for proc in procs:
-                if proc.is_alive():
+        for proc in procs.values():
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+        # Executor's manager owns waitpid/join. Observe the exit handles without
+        # racing it to reap the same multiprocessing.Process objects.
+        remaining = set(procs)
+        for until in (deadline - 2.0, deadline):
+            while remaining:
+                exited = wait_for_exit(remaining, timeout=max(0.0, until - time.monotonic()))
+                if not exited:
+                    break
+                remaining.difference_update(exited)
+            if until < deadline:
+                for sentinel in remaining:
                     try:
-                        proc.terminate()
-                    except Exception:
+                        procs[sentinel].kill()
+                    except OSError:
                         pass
-            deadline = time.monotonic() + 2.0
-            for proc in procs:
-                rem = max(0.0, deadline - time.monotonic())
-                if proc.is_alive():
-                    proc.join(timeout=rem)
-            for proc in procs:
-                if proc.is_alive():
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            kill_deadline = time.monotonic() + 2.0
-            for proc in procs:
-                rem = max(0.0, kill_deadline - time.monotonic())
-                if proc.is_alive():
-                    proc.join(timeout=rem)
-            still_alive = [proc.pid for proc in procs if proc.is_alive()]
-            if still_alive:
-                raise VerifierPoolError(f"failed to reap timed-out verifier workers: {still_alive}")
+        if remaining:
+            raise VerifierPoolError(f"failed to reap timed-out verifier workers: {[procs[s].pid for s in remaining]}")
+        if manager is not None:
+            manager.join(timeout=max(0.0, deadline - time.monotonic()))
+            if manager.is_alive():
+                raise VerifierPoolError("verifier worker manager did not finish shutdown")
 
     def _restart(self, kill_workers=True):
         pool = self._pool
