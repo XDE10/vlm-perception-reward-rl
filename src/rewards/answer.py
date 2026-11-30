@@ -18,13 +18,14 @@ import multiprocessing as mp
 import re
 import time
 
-VERSION = "answer-verifier-v1-20261109"
+VERSION = "answer-verifier-v2-reference-status"
+UNGRADABLE_REFERENCE_STATUSES = frozenset({"unparsed_reference", "unsupported_reference"})
 INFRA_ERROR_STATUSES = frozenset({
     "verifier_timeout",
     "verifier_crashed",
     "verifier_cancelled",
     "verifier_init_failed",
-})
+}) | UNGRADABLE_REFERENCE_STATUSES
 
 
 class VerifierPoolError(RuntimeError):
@@ -162,7 +163,8 @@ class AnswerVerifier:
         pending = {}
         submitted_order = []
         for i, (answer, reference) in enumerate(zip(answers, references)):
-            if answer is None or not str(answer).strip():
+            missing = answer is None or not str(answer).strip()
+            if missing and self._worker_fn is not _check:
                 results[i] = {
                     "correct": False,
                     "infra_error": False,
@@ -172,8 +174,8 @@ class AnswerVerifier:
                 }
                 continue
             pool = self._ensure()
-            normalized = normalize_answer(str(answer))
-            payload = {"output": _wrap(normalized), "reference": str(reference)}
+            normalized = "" if missing else normalize_answer(str(answer))
+            payload = {"output": None if missing else _wrap(normalized), "reference": str(reference)}
             try:
                 fut = pool.submit(self._worker_fn, payload)
             except Exception as exc:

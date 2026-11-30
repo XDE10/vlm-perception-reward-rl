@@ -48,7 +48,13 @@ vlm-geo = "src.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*", "scripts*"]
+include = ["src*", "scripts*", "configs*", "shuffle_r1"]
+
+[tool.setuptools.package-data]
+"configs" = ["*.json"]
+"configs.evaluation" = ["*.json"]
+"configs.experiments" = ["*.json"]
+"shuffle_r1" = ["*.json", "*.yaml", "*.bundle", "*.md", "*.txt", "*.sh", "UPSTREAM-LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Stage verified checkpoint 150 for inference, offline; no training/optimizer inputs."""
 import argparse
-import hashlib
 import json
 import os
 import pathlib
 import shutil
 import tempfile
 
-PF = "a392f10722b0c73227e79f5ad3e561e358d4c0886c3f9829b87bfadade656eea"
+if __package__:
+    from .run import digest as sha
+else:
+    from run import digest as sha
 
-def sha(p):
-    with p.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+PF = "a392f10722b0c73227e79f5ad3e561e358d4c0886c3f9829b87bfadade656eea"
 
 def main():
     if not __debug__:
