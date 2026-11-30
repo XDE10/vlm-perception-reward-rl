@@ -56,7 +56,22 @@ Minimalist, zero-hardcoding multimodal reinforcement learning repository built o
 | **ChartQA** | 2,500 (20,000) | 77.59% | **77.59%** | 73.08% | 79.90% |
 | **6-Benchmark Macro Mean** | **13,171 (105,368)** | **56.45%** | **56.80%** | 49.96% | 59.50% |
 
-See [`docs/results.md`](docs/results.md) and [`docs/training.md`](docs/training.md) for full details, resolution limits (`1M / 4M / 1M`), internal dev curve (`33.6% → 58.2% at step25 → 59.0% at step150`), and Track 1 S4/S5 honest boundaries (including that `rl_v5/seed1` under P1 has not yet surpassed the native-prompt `base_3b`).
+See [`docs/results.md`](docs/results.md) and [`docs/training.md`](docs/training.md) for full details, resolution limits (`1M / 4M / 1M`), the internal dev curve (`33.6% → 58.2% at step25 → 59.0% at step150`), and Track 1's S4/S5 evidence and limitations.
+
+### Track 1 cross-prompt evaluation (Candidate A)
+
+The verified single-seed run contains **5,502 predictions**. Each checkpoint was evaluated under both prompts using the same images, greedy decoding, and common answer grading.
+
+| Checkpoint | Prompt | Geometry3K original | CF-Geo k1 | CF-Geo k2 | Both k1 and k2 correct |
+|---|---|---:|---:|---:|---:|
+| V0 | Native | 163/601 | 45/158 | 44/158 | 31/158 |
+| V0 | P1 | 55/601 | 11/158 | 11/158 | 5/158 |
+| rl_ans/seed1 | Native | 156/601 | 45/158 | 45/158 | 32/158 |
+| rl_ans/seed1 | P1 | 102/601 | 25/158 | 23/158 | 19/158 |
+| rl_v5/seed1 | Native | 169/601 | 47/158 | 43/158 | 34/158 |
+| rl_v5/seed1 | P1 | 139/601 | 32/158 | 27/158 | 21/158 |
+
+The same V0 checkpoint scored 163/601 with the native prompt and 55/601 with P1. This measures sensitivity to the prompt and its output contract under the fixed evaluation setup. The prespecified decision was **inconclusive**. Under the native prompt, `rl_v5/seed1` exceeded `rl_ans/seed1` by **+1.27 percentage points** on CF-Geo pair accuracy (95% CI **[−3.14, +5.56] pp**), below the **+5 pp** point-estimate threshold for expansion. The training guide records the [full decision criteria](docs/training.md#candidate-a).
 
 ---
 
