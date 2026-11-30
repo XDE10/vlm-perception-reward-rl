@@ -80,6 +80,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     required_configs = [
         "configs/evaluation/cfgeo.json",
         "configs/evaluation/eval_sets.json",
+        "configs/evaluation/probe_ungradable.json",
         "configs/experiments/arms.json",
         "configs/experiments/rl_v3.json",
         "configs/experiments/rl_v3_p1_20261110.json",
@@ -219,6 +220,10 @@ def _validate_single_side_meta(
             raise ValueError(f"{cond} ({label}): run_meta.identity.{key} must be a 64-char hex SHA-256")
     if ident.get("condition") != cond:
         raise ValueError(f"{cond} ({label}): run_meta condition {ident.get('condition')!r} != requested {cond!r}")
+    exclusions = ident.get("known_ungradable_ids", [])
+    if (not isinstance(exclusions, list) or not all(_is_nonempty_str(item) for item in exclusions)
+            or exclusions != sorted(set(exclusions)) or set(exclusions).intersection(item_order)):
+        raise ValueError(f"{cond} ({label}): invalid known_ungradable_ids in run metadata")
 
     model_id = ident.get("model_identity")
     if not isinstance(model_id, dict) or model_id.get("kind") not in ("local", "remote"):
@@ -299,6 +304,8 @@ def _verify_condition_meta(
     for key in compat_keys:
         if id_a[key] != id_b[key]:
             raise ValueError(f"{cond}: incompatible run protocol between A and B on {key!r}")
+    if id_a.get("known_ungradable_ids", []) != id_b.get("known_ungradable_ids", []):
+        raise ValueError(f"{cond}: incompatible run protocol between A and B on 'known_ungradable_ids'")
     if ma.get("completed") is not True or mb.get("completed") is not True:
         warnings.append(f"{cond}: run_meta reports incomplete run; protocol_verified=false")
         return False, warnings, ma, mb
@@ -310,6 +317,10 @@ def _verify_cross_condition_side_consistency(label: str, metas: dict[str, dict],
     present = [(c, metas[c]) for c in conds if metas.get(c) is not None]
     if len(present) < 2:
         return
+    test_exclusions = [m["identity"].get("known_ungradable_ids", []) for c, m in present
+                       if c in ("test_original", "test_blind", "test_swap")]
+    if test_exclusions and any(ids != test_exclusions[0] for ids in test_exclusions[1:]):
+        raise ValueError(f"Model {label} cross-condition mismatch on 'known_ungradable_ids'")
     ref_cond, ref_meta = present[0]
     ref_id = ref_meta["identity"]
     same_side_keys = (
@@ -470,6 +481,7 @@ def cmd_score_probe(args: argparse.Namespace) -> int:
             summary[cond] = {
                 "n_planned": len(rows_a),
                 "n": len(valid_items),
+                "known_ungradable_ids": ma["identity"].get("known_ungradable_ids", []) if proto_ok else None,
                 "verifier_errors_a": err_a,
                 "verifier_errors_b": err_b,
                 "old_answer_verifier_errors_a": old_err_a,

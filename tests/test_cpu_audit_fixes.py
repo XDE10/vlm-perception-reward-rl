@@ -157,6 +157,73 @@ def test_score_probe_rejects_incomplete_old_answer_diagnostic_and_unknown_flag(t
     assert error.value.code == 2
 
 
+def test_full_probe_exclusion_cache_and_strict_comparison(tmp_path, monkeypatch, capsys):
+    from scripts import run_cfgeo_probe as probe
+    from src.evaluation import harness
+    from src.rewards.answer import AnswerVerifier
+
+    registry = json.loads((probe.ROOT / "configs/evaluation/probe_ungradable.json").read_bytes())
+    known = registry["geometry3k_test"]["test:376"]
+    items = [{"id": f"test:{index}", "cluster": f"c{index}", "answer": "5"} for index in range(601)]
+    items[376].update(cluster=known["cluster"], answer=known["answer"])
+    with pytest.raises(ValueError, match="no longer matches"):
+        wrong = [dict(item, answer="changed") if item["id"] == "test:376" else item for item in items]
+        probe.exclude_known_ungradable(wrong, registry)
+
+    monkeypatch.setattr(harness, "wrapper_items", lambda *args: items)
+    monkeypatch.setattr(harness, "cfgeo_items", lambda *args: [])
+    monkeypatch.setattr(probe, "ensure_geometry3k", lambda *args: {"test": "a" * 64})
+    monkeypatch.setattr(AnswerVerifier, "close", lambda self: None)
+    loads = []
+    monkeypatch.setattr(probe, "load_vlm", lambda *args: (loads.append(args), object()))
+    faults = {}
+
+    def run_condition(model, processor, requested, condition, swap, verifier, *args, swap_pool):
+        assert len(requested) == 600
+        assert all(it["id"] != "test:376" for it in requested)
+        if condition == "swap":
+            assert swap_pool["test:376"] == items[376]
+        return [dict(item=it["id"], cluster=it["cluster"], reference={"answer": it["answer"]},
+                     extracted="5", truncated=False, correct=None if it["id"] in faults else True,
+                     infra_error=it["id"] in faults, status=faults.get(it["id"], "equivalent"))
+                for it in requested]
+
+    monkeypatch.setattr(probe, "run_condition", run_condition)
+    conditions = ",".join(probe.TEST_CONDITIONS)
+    base = ["--model", "base_3b", "--output-dir", str(tmp_path), "--conditions", conditions]
+    for name in ("a", "b"):
+        assert probe.main(base + ["--name", name]) == 0
+        first = (tmp_path / name / "test_original/run_meta.json").read_bytes()
+        assert probe.main(base + ["--name", name]) == 0
+        assert (tmp_path / name / "test_original/run_meta.json").read_bytes() == first
+    assert len(loads) == 2
+    capsys.readouterr()
+    strict = ["--conditions", conditions, "--strict", "--require-metadata"]
+    assert main(["score-probe", str(tmp_path / "a"), str(tmp_path / "b"), *strict]) == 0
+    scores = json.loads(capsys.readouterr().out)
+    for cond in probe.TEST_CONDITIONS:
+        assert scores[cond]["n"] == 600 and scores[cond]["protocol_verified"] is True
+        assert scores[cond]["known_ungradable_ids"] == ["test:376"]
+
+    meta_path = tmp_path / "b/test_original/run_meta.json"
+    original_meta = meta_path.read_text(encoding="utf-8")
+    meta = json.loads(original_meta)
+    meta["identity"]["known_ungradable_ids"] = []
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+    assert main(["score-probe", str(tmp_path / "a"), str(tmp_path / "b"), *strict]) == 1
+    assert "known_ungradable_ids" in capsys.readouterr().err
+    meta_path.write_text(original_meta, encoding="utf-8")
+
+    faults.update({"test:0": "verifier_timeout", "test:1": "verifier_crashed"})
+    assert probe.main(base + ["--name", "fault"]) == 1
+    meta = json.loads((tmp_path / "fault/test_original/run_meta.json").read_bytes())
+    assert not meta["completed"] and meta["verifier_errors"] == 2
+    with pytest.raises(RuntimeError, match="incomplete"):
+        probe.main(base + ["--name", "fault"])
+    assert len(loads) == 3
+    assert main(["score-probe", str(tmp_path / "a"), str(tmp_path / "fault"), *strict]) == 1
+
+
 def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     monkeypatch.delattr(hashlib, "file_digest", raising=False)
     impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
