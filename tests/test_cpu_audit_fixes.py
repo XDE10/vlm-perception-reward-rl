@@ -299,3 +299,68 @@ def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     expected = hashlib.sha256(data).hexdigest()
     assert impl["digest"](path) == expected
     assert impl["stream_digest"](BytesIO(data)) == expected
+
+
+@pytest.mark.parametrize(
+    "relative_name",
+    (
+        "model.safetensors",
+        "processor_config.json",
+        "special_tokens_map.json",
+        "chat_template.jinja",
+        "chat_templates/alternate.jinja",
+        "modeling_qwen.py",
+    ),
+)
+def test_shuffle_model_verification_rejects_shadow_artifacts(tmp_path, relative_name):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    model = tmp_path / "model"
+    model.mkdir()
+    config = b'{"model_type":"qwen2_5_vl"}'
+    shard = b"PINNED_SHARD"
+    (model / "config.json").write_bytes(config)
+    (model / "model-00001-of-00001.safetensors").write_bytes(shard)
+    (model / "README.md").write_text("benign repository metadata", encoding="utf-8")
+    identity = {
+        "files": {
+            "config.json": {
+                "bytes": len(config),
+                "git_blob_sha1": hashlib.sha1(f"blob {len(config)}\0".encode() + config).hexdigest(),
+            },
+            "model-00001-of-00001.safetensors": {
+                "bytes": len(shard),
+                "sha256": hashlib.sha256(shard).hexdigest(),
+            },
+        },
+    }
+
+    # The authenticated snapshot remains valid, including non-loader repository metadata.
+    impl["verify_model"](model, identity)
+    rogue = model / relative_name
+    rogue.parent.mkdir(parents=True, exist_ok=True)
+    rogue.write_bytes(b"UNVERIFIED")
+    with pytest.raises(ValueError, match="unexpected model/config files"):
+        impl["verify_model"](model, identity)
+
+
+def test_shuffle_model_verification_rejects_symlinked_artifact_directory(tmp_path):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    model = tmp_path / "model"
+    model.mkdir()
+    config = b'{"model_type":"qwen2_5_vl"}'
+    (model / "config.json").write_bytes(config)
+    identity = {
+        "files": {
+            "config.json": {
+                "bytes": len(config),
+                "git_blob_sha1": hashlib.sha1(f"blob {len(config)}\0".encode() + config).hexdigest(),
+            },
+        },
+    }
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "alternate.jinja").write_text("{{ messages }}", encoding="utf-8")
+    (model / "chat_templates").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="unverified symlinked directories"):
+        impl["verify_model"](model, identity)
