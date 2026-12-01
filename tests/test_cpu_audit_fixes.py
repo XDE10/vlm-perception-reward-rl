@@ -132,11 +132,42 @@ def test_ungradable_reference_is_unknown_even_for_blank_prediction(monkeypatch):
         verifier = AnswerVerifier()
         assert verifier._worker_fn is _check
         monkeypatch.setattr(verifier, "_ensure", lambda: pool)
-        results = verify_answers([None, "5", None, "5"], [{"answer": ref} for ref in ("invalid", "invalid", "5", "5")],
+        predictions = [None, "5", None, "5", r"\boxed{5", "invalid"]
+        results = verify_answers(predictions, [{"answer": ref} for ref in ("invalid", "invalid", "5", "5", "5", "5")],
                                  verifier)
     assert [(r["correct"], r["status"]) for r in results] == [
         (None, "unparsed_reference"), (None, "unparsed_reference"), (False, "no_answer"), (True, "equivalent"),
+        (False, "unclosed_box"), (False, "unparsed_prediction"),
     ]
+
+
+def test_backend_exception_is_ungraded_and_trips_reward_breaker(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from src.rewards.answer import AnswerVerifier
+
+    def fail(_payload):
+        raise RuntimeError("synthetic verifier backend outage")
+
+    monkeypatch.setitem(sys.modules, "scripts.training.math_verify_v3_strict_worker", SimpleNamespace(check=fail))
+    with ThreadPoolExecutor() as pool:
+        verifier = AnswerVerifier()
+        monkeypatch.setattr(verifier, "_ensure", lambda: pool)
+        verdict = verify_answers(["5"], [{"answer": "5"}], verifier)[0]
+        assert verdict["correct"] is None and verdict["infra_error"]
+        assert verdict["status"] == "verifier_crashed"
+        assert "synthetic verifier backend outage" in verdict["error"]
+
+        bank = RewardBank({"perception_reward": "none"}, {"answer": 1, "format": 0.05, "perception": 0},
+                          log_path=tmp_path / "rollouts.jsonl", verifier=verifier)
+        geom = Geometry(original_id="o", split="train", point_names=()).to_json()
+        meta = {k: ["[]"] * 2 for k in ("gold_reward", "neg_reward", "gold_own", "neg_own")}
+        meta.update(reference_answer=["5", "5"], sample_id=["s1", "s2"], original_id=["o", "o"],
+                    meta_source=["s1", "s2"], geom_reward=[geom, geom], geom_own=[geom, geom])
+        with pytest.raises(RuntimeError, match="breaker tripped before TRL update"):
+            bank.answer_reward(["", ""], **meta)
+    diagnostic = json.loads((tmp_path / "verifier_breaker.json").read_bytes())
+    assert diagnostic["submitted"] == diagnostic["infra_errors"] == 2
+    assert diagnostic["infra_error_rate"] == 1.0
 
 
 def test_score_probe_rejects_incomplete_old_answer_diagnostic_and_unknown_flag(tmp_path, capsys):

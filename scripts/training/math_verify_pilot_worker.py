@@ -5,13 +5,17 @@ import sys
 from math_verify import parse, verify, LatexExtractionConfig
 
 
+class UnclosedBoxError(ValueError):
+    pass
+
+
 def boxes(text):
     values=[]
     for match in re.finditer(r'\\boxed\s*\{',text):
         start=match.end();depth=1;i=start
         while i<len(text) and depth:
             depth+=(text[i]=='{')-(text[i]=='}');i+=1
-        if depth:raise ValueError('unclosed_box')
+        if depth:raise UnclosedBoxError('unclosed_box')
         values.append(text[start:i-1])
     return values
 

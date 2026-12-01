@@ -14,12 +14,13 @@ tasks where variable identity, units, or exact-vs-approximate distinction
 affect grading should note these permissive stripping rules.
 """
 import concurrent.futures as cf
+from concurrent.futures.process import BrokenProcessPool
 import multiprocessing as mp
 from multiprocessing.connection import wait as wait_for_exit
 import re
 import time
 
-VERSION = "answer-verifier-v2-reference-status"
+VERSION = "answer-verifier-v3-infra-status"
 UNGRADABLE_REFERENCE_STATUSES = frozenset({"unparsed_reference", "unsupported_reference"})
 INFRA_ERROR_STATUSES = frozenset({
     "verifier_timeout",
@@ -64,12 +65,9 @@ def _wrap(answer):
 
 
 def _check(payload):
-    try:
-        from scripts.training.math_verify_v3_strict_worker import check
+    from scripts.training.math_verify_v3_strict_worker import check
 
-        return check(payload)
-    except Exception as exc:  # parse errors are reported, never raised into the trainer
-        return {"correct": False, "status": str(exc)[:120] or type(exc).__name__, "error_type": type(exc).__name__}
+    return check(payload)
 
 
 def _warm():
@@ -215,7 +213,7 @@ class AnswerVerifier:
                 infra = bool(result.get("infra_error")) or status in INFRA_ERROR_STATUSES
                 result["infra_error"] = infra
                 result["correct"] = None if infra else bool(result.get("correct"))
-            except cf.process.BrokenProcessPool as exc:
+            except BrokenProcessPool as exc:
                 pool_crashed = True
                 broken = True
                 result = {

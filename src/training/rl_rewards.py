@@ -90,7 +90,8 @@ class RewardBank:
         if completions is self._cached_completions and key == self._cache_key:
             return self._cache
         answers = [extract_answer(t)[0] for t in texts]
-        submitted = sum(1 for a in answers if a is not None and str(a).strip())
+        # The verifier checks the reference even when the prediction is blank.
+        submitted = len(answers)
         try:
             verdicts = self.verifier.verify_many(answers, kw["reference_answer"])
         except VerifierPoolError as exc:
