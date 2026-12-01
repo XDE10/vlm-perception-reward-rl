@@ -299,3 +299,47 @@ def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     expected = hashlib.sha256(data).hexdigest()
     assert impl["digest"](path) == expected
     assert impl["stream_digest"](BytesIO(data)) == expected
+
+
+def test_shuffle_resume_requires_independently_trusted_manifest(tmp_path, monkeypatch):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    resume = tmp_path / "global_step_1"
+    resume.mkdir()
+    manifest = resume / "manifest.json"
+    manifest.write_bytes(b'{"schema": 1}')
+    trusted_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    calls = []
+    run_globals = impl["main"].__globals__
+
+    monkeypatch.setitem(run_globals, "restore_source",
+                        lambda work: calls.append(("restore", work)) or tmp_path / "source")
+    monkeypatch.setitem(run_globals, "train", lambda args, source: calls.append(("train", args.resume, source)))
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", trusted_sha256,
+    ])
+    impl["main"]()
+    assert calls[-1] == ("train", resume.resolve(), tmp_path / "source")
+    assert impl["resume_override"](resume.resolve()) == (
+        f"trainer.load_checkpoint_path={json.dumps(str(resume.resolve()))}"
+    )
+
+    with pytest.raises(ValueError, match="interpolation"):
+        impl["resume_override"](tmp_path / "${oc.env:UNTRUSTED_CHECKPOINT}")
+
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", "0" * 64,
+    ])
+    with pytest.raises(SystemExit) as rejected:
+        impl["main"]()
+    assert rejected.value.code == 1
+    assert calls == []
+
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"), "--resume", str(resume),
+    ])
+    with pytest.raises(SystemExit) as missing_digest:
+        impl["main"]()
+    assert missing_digest.value.code == 2

@@ -24,7 +24,7 @@ export LD_PRELOAD="$VIRTUAL_ENV/nccl/nvidia/nccl/lib/libnccl.so.2"
 python shuffle_r1/run.py train --work-dir runs/shuffle-r1
 ```
 
-用同一工作目录和环境重新执行，加 `--resume /path/to/global_step_N` 从完整 checkpoint 恢复。已有历史断点恢复时须匹配原绝对输入和模型路径及配置身份。可用 `--stop-after 1` 试验一次 checkpoint 写入，之后从该完整断点接着训练。
+用同一工作目录和环境重新执行，加 `--resume /path/to/global_step_N --resume-manifest-sha256 <sha256>` 从完整 checkpoint 恢复。SHA-256 必须通过 checkpoint 目录及其提供方之外的可信渠道取得；不要根据待恢复目录自行计算，也不要接受同一低信任提供方附带的摘要。启动器会在载入训练源码前核对 `manifest.json`，内嵌训练器随后核对清单中的全部文件摘要、原绝对输入和模型路径及配置身份。可用 `--stop-after 1` 试验一次 checkpoint 写入，安全保存该 checkpoint 清单的 SHA-256，之后从该完整断点接着训练。
 
 ## 公开评测生成
 
