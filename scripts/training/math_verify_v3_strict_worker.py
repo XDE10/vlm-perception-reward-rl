@@ -8,7 +8,7 @@ import json
 import re
 import sys
 from math_verify import parse,verify,LatexExtractionConfig
-from scripts.training.math_verify_pilot_worker import boxes
+from scripts.training.math_verify_pilot_worker import UnclosedBoxError, boxes
 
 
 def relation_answer(s):
@@ -25,8 +25,12 @@ def check(data):
         return {'correct':None,'status':'unparsed_reference'}
     if data["output"] is None:
         return {"correct":False,"status":"no_answer"}
-    values=boxes(data['output'])
-    if not values:raise ValueError('missing_box')
+    try:
+        values = boxes(data["output"])
+    except UnclosedBoxError:
+        return {"correct": False, "status": "unclosed_box"}
+    if not values:
+        return {"correct": False, "status": "missing_box"}
     if any(relation_answer(v) for v in values):
         return {'correct':False,'status':'relational_answer_requires_task_aware_manual_review',
             'classification':'unsupported_for_automatic_admission_not_proven_wrong',
@@ -35,7 +39,8 @@ def check(data):
         return {'correct':False,'status':'multiple_distinct_boxes_require_manual_collection_review',
             'classification':'may_be_valid_set_or_tuple_not_proven_wrong'}
     preds=[parse(r'\boxed{'+v+'}',extraction_config=config,extraction_mode='first_match',parsing_timeout=0) for v in values]
-    if any(not p or not any(not isinstance(x,str) for x in p) for p in preds):raise ValueError('unparsed_prediction')
+    if any(not p or not any(not isinstance(x,str) for x in p) for p in preds):
+        return {"correct": False, "status": "unparsed_prediction"}
     correct=all(verify(gold,p,timeout_seconds=0) for p in preds)
     return {'correct':correct,'status':'equivalent' if correct else 'mismatch',
         'version':'math-verify-0.9.0+conservative-type-gate-v1',
@@ -44,5 +49,7 @@ def check(data):
 
 if __name__=='__main__':
     try:result=check(json.load(sys.stdin))
-    except Exception as e:result={'correct':False,'status':str(e),'error_type':type(e).__name__}
+    except Exception as e:
+        result = {"correct": None, "infra_error": True, "status": "verifier_crashed",
+                  "error": f"{type(e).__name__}: {str(e)[:120]}"}
     print(json.dumps(result))
