@@ -1,8 +1,6 @@
 """Fail-closed network isolation checks for the local Shuffle-R1 Ray cluster."""
 from __future__ import annotations
 
-import fcntl
-from pathlib import Path
 import socket
 import struct
 from typing import Iterable
@@ -26,14 +24,19 @@ def validate_loopback_only(interfaces: Iterable[str]) -> str:
     return LOOPBACK_ADDRESS
 
 
-def _visible_interfaces(sys_class_net: Path = Path("/sys/class/net")) -> frozenset[str]:
+def _visible_interfaces() -> frozenset[str]:
+    """Query active interfaces in the current process network namespace (not host-mounted /sys/class/net)."""
     try:
-        return frozenset(entry.name for entry in sys_class_net.iterdir())
+        return frozenset(name for _, name in socket.if_nameindex())
     except OSError as exc:
         raise RuntimeError("Cannot verify the network namespace before starting Ray") from exc
 
 
 def _enable_loopback() -> None:
+    try:
+        import fcntl
+    except ImportError as exc:
+        raise RuntimeError("Cannot enable loopback without Linux fcntl support") from exc
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
             request = struct.pack("256s", _LOOPBACK_INTERFACE.encode("ascii"))

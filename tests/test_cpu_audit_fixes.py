@@ -301,7 +301,126 @@ def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     assert impl["stream_digest"](BytesIO(data)) == expected
 
 
-def test_shuffle_ray_network_namespace_is_fail_closed():
+def test_shuffle_resume_requires_independently_trusted_manifest(tmp_path, monkeypatch):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    resume = tmp_path / "global_step_1"
+    resume.mkdir()
+    manifest = resume / "manifest.json"
+    manifest.write_bytes(b'{"schema": 1}')
+    trusted_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    calls = []
+    run_globals = impl["main"].__globals__
+
+    monkeypatch.setitem(run_globals, "restore_source",
+                        lambda work: calls.append(("restore", work)) or tmp_path / "source")
+    monkeypatch.setitem(run_globals, "train", lambda args, source: calls.append(("train", args.resume, source)))
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", trusted_sha256,
+    ])
+    impl["main"]()
+    assert calls[-1] == ("train", resume.resolve(), tmp_path / "source")
+    assert impl["resume_override"](resume.resolve()) == (
+        f"trainer.load_checkpoint_path={json.dumps(str(resume.resolve()))}"
+    )
+
+    with pytest.raises(ValueError, match="interpolation"):
+        impl["resume_override"](tmp_path / "${oc.env:UNTRUSTED_CHECKPOINT}")
+
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", "0" * 64,
+    ])
+    with pytest.raises(SystemExit) as rejected:
+        impl["main"]()
+    assert rejected.value.code == 1
+    assert calls == []
+
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"), "--resume", str(resume),
+    ])
+    with pytest.raises(SystemExit) as missing_digest:
+        impl["main"]()
+    assert missing_digest.value.code == 2
+
+
+@pytest.mark.parametrize(
+    "relative_name",
+    (
+        "model.safetensors",
+        "processor_config.json",
+        "special_tokens_map.json",
+        "chat_template.jinja",
+        "chat_templates/alternate.jinja",
+        "modeling_qwen.py",
+    ),
+)
+def test_shuffle_model_verification_rejects_shadow_artifacts(tmp_path, relative_name):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    model = tmp_path / "model"
+    model.mkdir()
+    config = b'{"model_type":"qwen2_5_vl"}'
+    shard = b"PINNED_SHARD"
+    (model / "config.json").write_bytes(config)
+    (model / "model-00001-of-00001.safetensors").write_bytes(shard)
+    (model / "README.md").write_text("benign repository metadata", encoding="utf-8")
+    identity = {
+        "files": {
+            "config.json": {
+                "bytes": len(config),
+                "git_blob_sha1": hashlib.sha1(f"blob {len(config)}\0".encode() + config).hexdigest(),
+            },
+            "model-00001-of-00001.safetensors": {
+                "bytes": len(shard),
+                "sha256": hashlib.sha256(shard).hexdigest(),
+            },
+        },
+    }
+
+    # The authenticated snapshot remains valid, including non-loader repository metadata.
+    impl["verify_model"](model, identity)
+    rogue = model / relative_name
+    rogue.parent.mkdir(parents=True, exist_ok=True)
+    rogue.write_bytes(b"UNVERIFIED")
+    with pytest.raises(ValueError, match="unexpected model/config files"):
+        impl["verify_model"](model, identity)
+
+
+def test_shuffle_model_verification_rejects_symlinked_artifact_directory(tmp_path, monkeypatch):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    model = tmp_path / "model"
+    model.mkdir()
+    config = b'{"model_type":"qwen2_5_vl"}'
+    (model / "config.json").write_bytes(config)
+    identity = {
+        "files": {
+            "config.json": {
+                "bytes": len(config),
+                "git_blob_sha1": hashlib.sha1(f"blob {len(config)}\0".encode() + config).hexdigest(),
+            },
+        },
+    }
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "alternate.jinja").write_text("{{ messages }}", encoding="utf-8")
+    link = model / "chat_templates"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        link.mkdir()
+        orig_is_symlink = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda self: True if self == link else orig_is_symlink(self))
+
+    with pytest.raises(ValueError, match="unverified symlinked directories"):
+        impl["verify_model"](model, identity)
+
+
+def test_shuffle_ray_network_namespace_is_fail_closed(monkeypatch):
+    import shutil
+    import socket
+    import subprocess
+
     root = rl_entry.ROOT / "shuffle_r1"
     launcher = runpy.run_path(str(root / "run.py"))
     command = launcher["isolated_network_command"](
@@ -319,6 +438,33 @@ def test_shuffle_ray_network_namespace_is_fail_closed():
     for exposed in (set(), {"lo", "eth0"}):
         with pytest.raises(RuntimeError, match="loopback-only"):
             validate(exposed)
+
+    monkeypatch.setattr(socket, "if_nameindex", lambda: [(1, "lo"), (2, "eth0")])
+    with pytest.raises(RuntimeError, match="eth0"):
+        isolation["require_loopback_only"]()
+
+    unshare_bin = shutil.which("unshare")
+    if sys.platform.startswith("linux") and unshare_bin:
+        probe = subprocess.run(
+            [unshare_bin, "--user", "--map-root-user", "--net", "--", "true"],
+            capture_output=True,
+        )
+        if probe.returncode == 0:
+            code = (
+                "import socket; "
+                "from network_isolation import require_loopback_only; "
+                "addr = require_loopback_only(); "
+                "assert addr == '127.0.0.1'; "
+                "srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM); "
+                "srv.bind((addr, 0)); srv.listen(1); "
+                "cli = socket.create_connection(srv.getsockname(), timeout=2.0); "
+                "conn, _ = srv.accept(); cli.close(); conn.close(); srv.close()"
+            )
+            subprocess.run(
+                launcher["isolated_network_command"]([sys.executable, "-c", code], unshare=unshare_bin),
+                cwd=root,
+                check=True,
+            )
 
 
 def test_shuffle_ray_starts_locally_without_dashboard(monkeypatch):
