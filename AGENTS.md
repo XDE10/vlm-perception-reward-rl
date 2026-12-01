@@ -31,9 +31,9 @@ Operational guide for autonomous AI coding and deployment agents working in `vlm
 | `scripts/run_probe.sh` | One-click bash wrapper for `run_cfgeo_probe.py` |
 | `scripts/run_train_v3.sh` | One-click bash wrapper for Protocol v3 GRPO (`smoke` or `full`) |
 | `scripts/run_shuffle_r1.sh` | One-click bash wrapper for `shuffle_r1/run.py` (`prepare` or `train`) |
-| `shuffle_r1/` | Pinned single-GPU Shuffle-R1 `source.bundle`, `train.yaml`, `split_manifest.json`, `export_step150.py`, `evaluate.py` |
+| `shuffle_r1/` | Pinned single-GPU Shuffle-R1 `source.bundle`, `train.yaml`, `split_manifest.json`, `network_isolation.py`, `export_step150.py`, `evaluate.py` |
 | `configs/` | `public_sources_ledger.json`, `evaluation/cfgeo.json`, `evaluation/eval_sets.json`, `experiments/arms.json`, `rl_v3*.json`, `runtime_frozen_20261109.json`, `s4_runs_20261110.json` |
-| `tests/` | Fast zero-GPU unit & release tests (`test_perception_v5.py`, `test_geometry_oracle.py`, `test_cfgeo.py`, `test_eval_stats.py`, `test_release_smoke.py`, `test_p0_hardening.py`) |
+| `tests/` | Fast zero-GPU unit & release tests (`test_perception_v5.py`, `test_geometry_oracle.py`, `test_geometry_expressions.py`, `test_cfgeo.py`, `test_eval_stats.py`, `test_release_smoke.py`, `test_p0_hardening.py`, `test_cpu_audit_fixes.py`) |
 | `.github/workflows/ci.yml` | CPU CI: `vlm-geo doctor`, `pytest -q`, Shuffle-R1 bundle prepare smoke check |
 
 ## 3. Environment Setup Matrix
