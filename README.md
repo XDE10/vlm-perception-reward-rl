@@ -41,7 +41,7 @@ Full original, blind, and swapped-image probes score 600 items per condition. Th
 
 The public probe uses public inputs. Full training requires the frozen data packets described in the data guide. Historical adjudication and overlap annotations are maintained separately. [Data and reproduction guide](data/README.md)
 
-[Contributing](.github/CONTRIBUTING.md) · [Code of conduct](.github/CODE_OF_CONDUCT.md) · [Security](.github/SECURITY.md) · [Apache-2.0 license](LICENSE) · [Upstream Shuffle-R1 license](shuffle_r1/UPSTREAM-LICENSE)
+[Contributing](.github/CONTRIBUTING.md) · [Code of conduct](.github/CODE_OF_CONDUCT.md) · [Security](.github/SECURITY.md) · [MIT license](LICENSE) · [Upstream Shuffle-R1 license](shuffle_r1/UPSTREAM-LICENSE)
 
 <a name="zh-cn"></a>
 
@@ -84,4 +84,4 @@ vlm-geo score-probe outputs/cfgeo_probe/official_shuffle_3b outputs/cfgeo_probe/
 
 公开探针使用公开输入。完整训练需要数据指南中列出的冻结数据包。历史人工复核与重合标签另行归档。 [数据与复现指南](data/README.md)
 
-[贡献指南](.github/CONTRIBUTING.md) · [行为准则](.github/CODE_OF_CONDUCT.md) · [安全政策](.github/SECURITY.md) · [Apache-2.0 许可证](LICENSE) · [上游 Shuffle-R1 许可证](shuffle_r1/UPSTREAM-LICENSE)
+[贡献指南](.github/CONTRIBUTING.md) · [行为准则](.github/CODE_OF_CONDUCT.md) · [安全政策](.github/SECURITY.md) · [MIT 许可证](LICENSE) · [上游 Shuffle-R1 许可证](shuffle_r1/UPSTREAM-LICENSE)
