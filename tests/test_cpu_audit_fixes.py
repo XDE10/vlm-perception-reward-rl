@@ -301,6 +301,50 @@ def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     assert impl["stream_digest"](BytesIO(data)) == expected
 
 
+def test_shuffle_resume_requires_independently_trusted_manifest(tmp_path, monkeypatch):
+    impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
+    resume = tmp_path / "global_step_1"
+    resume.mkdir()
+    manifest = resume / "manifest.json"
+    manifest.write_bytes(b'{"schema": 1}')
+    trusted_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    calls = []
+    run_globals = impl["main"].__globals__
+
+    monkeypatch.setitem(run_globals, "restore_source",
+                        lambda work: calls.append(("restore", work)) or tmp_path / "source")
+    monkeypatch.setitem(run_globals, "train", lambda args, source: calls.append(("train", args.resume, source)))
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", trusted_sha256,
+    ])
+    impl["main"]()
+    assert calls[-1] == ("train", resume.resolve(), tmp_path / "source")
+    assert impl["resume_override"](resume.resolve()) == (
+        f"trainer.load_checkpoint_path={json.dumps(str(resume.resolve()))}"
+    )
+
+    with pytest.raises(ValueError, match="interpolation"):
+        impl["resume_override"](tmp_path / "${oc.env:UNTRUSTED_CHECKPOINT}")
+
+    calls.clear()
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"),
+        "--resume", str(resume), "--resume-manifest-sha256", "0" * 64,
+    ])
+    with pytest.raises(SystemExit) as rejected:
+        impl["main"]()
+    assert rejected.value.code == 1
+    assert calls == []
+
+    monkeypatch.setattr(sys, "argv", [
+        "run.py", "train", "--work-dir", str(tmp_path / "work"), "--resume", str(resume),
+    ])
+    with pytest.raises(SystemExit) as missing_digest:
+        impl["main"]()
+    assert missing_digest.value.code == 2
+
+
 @pytest.mark.parametrize(
     "relative_name",
     (
@@ -343,7 +387,7 @@ def test_shuffle_model_verification_rejects_shadow_artifacts(tmp_path, relative_
         impl["verify_model"](model, identity)
 
 
-def test_shuffle_model_verification_rejects_symlinked_artifact_directory(tmp_path):
+def test_shuffle_model_verification_rejects_symlinked_artifact_directory(tmp_path, monkeypatch):
     impl = runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run.py"))
     model = tmp_path / "model"
     model.mkdir()
@@ -360,7 +404,13 @@ def test_shuffle_model_verification_rejects_symlinked_artifact_directory(tmp_pat
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "alternate.jinja").write_text("{{ messages }}", encoding="utf-8")
-    (model / "chat_templates").symlink_to(outside, target_is_directory=True)
+    link = model / "chat_templates"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        link.mkdir()
+        orig_is_symlink = Path.is_symlink
+        monkeypatch.setattr(Path, "is_symlink", lambda self: True if self == link else orig_is_symlink(self))
 
     with pytest.raises(ValueError, match="unverified symlinked directories"):
         impl["verify_model"](model, identity)

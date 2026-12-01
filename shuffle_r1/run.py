@@ -44,6 +44,29 @@ def digest(path, algorithm="sha256"):
         return stream_digest(stream, algorithm)
 
 
+def sha256_digest(value):
+    if len(value) != 64 or any(character not in "0123456789abcdefABCDEF" for character in value):
+        raise argparse.ArgumentTypeError("expected exactly 64 hexadecimal SHA-256 characters")
+    return value.lower()
+
+
+def verify_resume_manifest(resume, expected_sha256):
+    resume = resume.resolve()
+    manifest = resume / "manifest.json"
+    if not resume.is_dir() or not manifest.is_file():
+        raise ValueError(f"Resume checkpoint lacks manifest.json: {resume}")
+    if digest(manifest) != expected_sha256:
+        raise ValueError(f"Resume checkpoint manifest differs from the independently trusted SHA-256: {manifest}")
+    return resume
+
+
+def resume_override(resume):
+    value = str(resume)
+    if "${" in value:
+        raise ValueError(f"Resume checkpoint path must not contain config interpolation syntax: {resume}")
+    return f"trainer.load_checkpoint_path={json.dumps(value)}"
+
+
 def restore_source(work):
     source = work / "source"
     if not source.exists():
@@ -135,7 +158,7 @@ def train(args, source):
                f"worker.actor.model.tokenizer_path={model}", f"trainer.save_checkpoint_path={checkpoints}",
                f"trainer.stop_after_step={args.stop_after}"]
     if args.resume is not None:
-        command.append(f"trainer.load_checkpoint_path={args.resume.resolve()}")
+        command.append(resume_override(args.resume))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(source), str(HERE)]), PYTHONHASHSEED="0",
                HF_HUB_OFFLINE="1", FLASH_ATTENTION_DETERMINISTIC="1", CUBLAS_WORKSPACE_CONFIG=":4096:8",
                VLLM_USE_V1="1", VLLM_ENABLE_V1_MULTIPROCESSING="0", VLLM_ATTENTION_BACKEND="FLASH_ATTN",
@@ -151,10 +174,16 @@ def main():
     parser.add_argument("--inputs", type=Path, help="directory with the frozen train.parquet and dev.parquet")
     parser.add_argument("--model", type=Path, help="existing pinned model snapshot")
     parser.add_argument("--resume", type=Path, help="full checkpoint made with the same model/data paths and config")
+    parser.add_argument("--resume-manifest-sha256", type=sha256_digest,
+                        help="independently trusted SHA-256 of the resume checkpoint's manifest.json")
     parser.add_argument("--stop-after", type=int, default=150, choices=range(1, 151), metavar="1..150")
     args = parser.parse_args()
+    if (args.resume is None) != (args.resume_manifest_sha256 is None):
+        parser.error("--resume and --resume-manifest-sha256 must be supplied together")
     args.work_dir = args.work_dir.resolve()
     try:
+        if args.resume is not None:
+            args.resume = verify_resume_manifest(args.resume, args.resume_manifest_sha256)
         source = restore_source(args.work_dir)
         if args.command == "prepare":
             print(f"Prepared {SOURCE} at {source}")
