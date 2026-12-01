@@ -116,11 +116,11 @@ def test_resume_and_final_publication_guards(tmp_path, monkeypatch):
 
 
 def test_ungradable_reference_is_unknown_even_for_blank_prediction(monkeypatch):
+    import math_verify
     from src.rewards.answer import AnswerVerifier, _check
 
-    fake_math = SimpleNamespace(parse=lambda text, **kw: [text, 5] if "boxed{5}" in text else [],
-                                verify=lambda *a, **kw: True, LatexExtractionConfig=object)
-    monkeypatch.setitem(sys.modules, "math_verify", fake_math)
+    monkeypatch.setattr(math_verify, "parse", lambda text, **kw: [text, 5] if "boxed{5}" in text else [])
+    monkeypatch.setattr(math_verify, "verify", lambda *a, **kw: True)
     worker = rl_entry.ROOT / "scripts/training"
     pilot = runpy.run_path(str(worker / "math_verify_pilot_worker.py"))
     monkeypatch.setitem(sys.modules, "scripts.training.math_verify_pilot_worker", SimpleNamespace(**pilot))
@@ -168,6 +168,41 @@ def test_backend_exception_is_ungraded_and_trips_reward_breaker(monkeypatch, tmp
     diagnostic = json.loads((tmp_path / "verifier_breaker.json").read_bytes())
     assert diagnostic["submitted"] == diagnostic["infra_errors"] == 2
     assert diagnostic["infra_error_rate"] == 1.0
+
+
+@pytest.mark.parametrize("fault,status", [("crash", "verifier_crashed"), ("timeout", "verifier_timeout")])
+def test_math_verify_comparison_fault_is_infrastructure_error(monkeypatch, tmp_path, fault, status):
+    from concurrent.futures import ThreadPoolExecutor
+    from math_verify import grader
+    from math_verify.errors import TimeoutException
+    from src.rewards.answer import AnswerVerifier
+
+    def fail(*args, **kwargs):
+        error = RuntimeError if fault == "crash" else TimeoutException
+        raise error("comparison backend failed")
+
+    with ThreadPoolExecutor() as pool:
+        verifier = AnswerVerifier()
+        monkeypatch.setattr(verifier, "_ensure", lambda: pool)
+        refs = [{"answer": "5"}, {"answer": "5"}]
+        baseline = verify_answers(["5.0", "4"], refs, verifier)
+        assert [(v["correct"], v["status"]) for v in baseline] == [(True, "equivalent"), (False, "mismatch")]
+
+        monkeypatch.setattr(grader, "sympy_expr_eq", fail)
+        verdict = verify_answers(["5.0"], refs[:1], verifier)[0]
+        assert (verdict["correct"], verdict["infra_error"], verdict["status"]) == (None, True, status)
+
+        bank = RewardBank({"perception_reward": "none"}, {"answer": 1, "format": 0, "perception": 0},
+                          log_path=tmp_path / "rollouts.jsonl", verifier=verifier)
+        geom = Geometry(original_id="o", split="train", point_names=()).to_json()
+        meta = {k: ["[]"] * 2 for k in ("gold_reward", "neg_reward", "gold_own", "neg_own")}
+        meta.update(reference_answer=["5", "5"], sample_id=["s1", "s2"], original_id=["o", "o"],
+                    meta_source=["s1", "s2"], geom_reward=[geom, geom], geom_own=[geom, geom])
+        with pytest.raises(RuntimeError, match="breaker tripped before TRL update"):
+            bank.answer_reward(["<answer>5.0</answer>"] * 2, **meta)
+
+    diagnostic = json.loads((tmp_path / "verifier_breaker.json").read_bytes())
+    assert diagnostic["submitted"] == diagnostic["infra_errors"] == 2
 
 
 def test_score_probe_rejects_incomplete_old_answer_diagnostic_and_unknown_flag(tmp_path, capsys):

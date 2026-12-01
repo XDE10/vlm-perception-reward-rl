@@ -20,6 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "math-verify>=0.8",
 ]
 eval = [
     "torch>=2.4",
@@ -27,7 +28,7 @@ eval = [
     "transformers>=4.49",
     "accelerate>=1.0",
     "huggingface-hub>=0.26",
-    "math-verify>=0.7",
+    "math-verify>=0.8",
     "sympy>=1.13",
 ]
 train = [
@@ -39,7 +40,7 @@ train = [
     "accelerate>=1.0",
     "datasets>=3.0",
     "huggingface-hub>=0.26",
-    "math-verify>=0.7",
+    "math-verify>=0.8",
     "sympy>=1.13",
 ]
 

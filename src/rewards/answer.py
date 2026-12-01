@@ -20,7 +20,7 @@ from multiprocessing.connection import wait as wait_for_exit
 import re
 import time
 
-VERSION = "answer-verifier-v3-infra-status"
+VERSION = "answer-verifier-v4-comparison-errors"
 UNGRADABLE_REFERENCE_STATUSES = frozenset({"unparsed_reference", "unsupported_reference"})
 INFRA_ERROR_STATUSES = frozenset({
     "verifier_timeout",
