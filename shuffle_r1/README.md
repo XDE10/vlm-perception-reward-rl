@@ -26,6 +26,10 @@ python shuffle_r1/run.py train --work-dir runs/shuffle-r1
 
 用同一工作目录和环境重新执行，加 `--resume /path/to/global_step_N` 从完整 checkpoint 恢复。已有历史断点恢复时须匹配原绝对输入和模型路径及配置身份。可用 `--stop-after 1` 试验一次 checkpoint 写入，之后从该完整断点接着训练。
 
+### Ray 网络隔离
+
+Ray 控制面不提供可作为安全边界的应用层认证。`train` 启动器因此要求 Linux 提供 util-linux `unshare` 和用户命名空间支持，并在只包含 `lo` 的新网络命名空间中启动整个 Ray 进程树。`run_main.py` 会在导入或启动 Ray 前再次核对可见网卡，仅允许 `127.0.0.1` 作为节点地址，并关闭 Dashboard；Ray、GCS、agent 及 worker 的动态监听端口因而只能从该命名空间内部访问。无法建立或验证这一隔离边界时，训练会直接失败，不应绕过该检查或将 `run_main.py` 放到带非回环网卡的命名空间中单独运行。
+
 ## 公开评测生成
 
 下载 [固定版本的 MM_Eval.zip](https://huggingface.co/datasets/XenoZLH/MM_Eval/resolve/476ee7d0d3919299eeeca135548a13440bc0751c/MM_Eval.zip)，解包并定位包含 `mathverse/`、`ChartQA_test/` 等子目录的目录。准备本地 HF 格式权重目录。

@@ -299,3 +299,55 @@ def test_shuffle_digest_supports_python_310_hashlib(monkeypatch, tmp_path):
     expected = hashlib.sha256(data).hexdigest()
     assert impl["digest"](path) == expected
     assert impl["stream_digest"](BytesIO(data)) == expected
+
+
+def test_shuffle_ray_network_namespace_is_fail_closed():
+    root = rl_entry.ROOT / "shuffle_r1"
+    launcher = runpy.run_path(str(root / "run.py"))
+    command = launcher["isolated_network_command"](
+        ["python", "run_main.py"], unshare="unshare"
+    )
+    assert command == [
+        "unshare", "--user", "--map-root-user", "--net", "--", "python", "run_main.py"
+    ]
+    with pytest.raises(ValueError, match="unshare"):
+        launcher["isolated_network_command"](["python"], unshare="")
+
+    isolation = runpy.run_path(str(root / "network_isolation.py"))
+    validate = isolation["validate_loopback_only"]
+    assert validate({"lo"}) == "127.0.0.1"
+    for exposed in (set(), {"lo", "eth0"}):
+        with pytest.raises(RuntimeError, match="loopback-only"):
+            validate(exposed)
+
+
+def test_shuffle_ray_starts_locally_without_dashboard(monkeypatch):
+    calls = []
+    fake_ray = SimpleNamespace(
+        init=lambda **kwargs: calls.append(("init", kwargs)),
+        shutdown=lambda: calls.append(("shutdown", None)),
+    )
+    monkeypatch.setitem(sys.modules, "ray", fake_ray)
+    monkeypatch.setitem(
+        sys.modules,
+        "network_isolation",
+        SimpleNamespace(require_loopback_only=lambda: "127.0.0.1"),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "shuffle_r1.main",
+        SimpleNamespace(main=lambda: calls.append(("main", None))),
+    )
+
+    runpy.run_path(str(rl_entry.ROOT / "shuffle_r1/run_main.py"))
+
+    assert calls[0][0] == "init"
+    assert calls[0][1]["address"] == "local"
+    assert calls[0][1]["_node_ip_address"] == "127.0.0.1"
+    assert calls[0][1]["include_dashboard"] is False
+    assert calls[0][1]["dashboard_host"] == "127.0.0.1"
+    assert calls[0][1]["runtime_env"] == {
+        "env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN"},
+        "worker_process_setup_hook": "configure_determinism.apply",
+    }
+    assert [name for name, _ in calls] == ["init", "main", "shutdown"]
