@@ -1,5 +1,6 @@
 """Restore and run the pinned single-GPU Shuffle-R1 experiment on Linux."""
 import argparse
+import fnmatch
 import hashlib
 import json
 import os
@@ -10,6 +11,25 @@ import sys
 HERE = Path(__file__).resolve().parent
 SOURCE = "1a7fb4b67e02a6b41cde437d7edc074ddd5a22e6"
 SOURCE_BRANCH = "g4-logical-batch-prep-20261115"
+MODEL_LOADER_PATTERNS = (
+    "*.safetensors",
+    "*.bin",
+    "*.pt",
+    "*.pth",
+    "*.ckpt",
+    "*.h5",
+    "*.msgpack",
+    "*.onnx",
+    "*.gguf",
+    "*.json",
+    "*.jinja",
+    "*.py",
+    "*.model",
+    "*.tiktoken",
+    "merges.txt",
+    "vocab.*",
+)
+IGNORED_MODEL_DIRS = {".git", "__pycache__"}
 
 
 def stream_digest(stream, algorithm="sha256"):
@@ -67,7 +87,32 @@ def verify_inputs(inputs, manifest):
             raise ValueError(f"Missing or changed frozen input: {path}")
 
 
+def model_loader_files(model):
+    """Return every model/processor artifact that local loaders can select."""
+    names = set()
+    symlink_dirs = []
+    for path in model.rglob("*"):
+        relative = path.relative_to(model)
+        if any(part in IGNORED_MODEL_DIRS for part in relative.parts):
+            continue
+        if path.is_symlink() and path.is_dir():
+            symlink_dirs.append(relative.as_posix())
+            continue
+        if path.is_file() and any(fnmatch.fnmatchcase(path.name, pattern) for pattern in MODEL_LOADER_PATTERNS):
+            names.add(relative.as_posix())
+    if symlink_dirs:
+        raise ValueError(f"Model directory contains unverified symlinked directories: {sorted(symlink_dirs)}")
+    return names
+
+
 def verify_model(model, identity):
+    expected_names = set(identity["files"])
+    extra_names = sorted(model_loader_files(model) - expected_names)
+    if extra_names:
+        raise ValueError(
+            "Model directory contains unexpected model/config files that could shadow pinned artifacts: "
+            f"{extra_names}"
+        )
     for name, expected in identity["files"].items():
         path = model / name
         if not path.is_file() or path.stat().st_size != expected["bytes"]:
