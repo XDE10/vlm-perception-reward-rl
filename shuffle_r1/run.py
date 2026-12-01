@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -126,6 +127,15 @@ def verify_model(model, identity):
             raise ValueError(f"Model digest differs from the pinned revision: {path}")
 
 
+def isolated_network_command(command, unshare=None):
+    """Run a command in a fresh namespace whose only interface is loopback."""
+    if unshare is None:
+        unshare = shutil.which("unshare")
+    if not unshare:
+        raise ValueError("Training requires util-linux unshare for Ray network isolation")
+    return [unshare, "--user", "--map-root-user", "--net", "--", *command]
+
+
 def train(args, source):
     manifest = json.loads((HERE / "split_manifest.json").read_text(encoding="utf-8"))
     inputs = (args.inputs or args.work_dir / "data").resolve()
@@ -164,7 +174,9 @@ def train(args, source):
                VLLM_USE_V1="1", VLLM_ENABLE_V1_MULTIPROCESSING="0", VLLM_ATTENTION_BACKEND="FLASH_ATTN",
                VLLM_USE_FLASHINFER_SAMPLER="0", RAY_DEDUP_LOGS="0", NCCL_SOCKET_IFNAME="lo",
                NCCL_IB_DISABLE="1", NCCL_P2P_DISABLE="1", TORCH_NCCL_AVOID_RECORD_STREAMS="1")
-    subprocess.run(command, cwd=source, env=env, check=True)
+    for inherited_address in ("MY_HOST_IP", "MY_HOST_IPV6", "RAY_ADDRESS"):
+        env.pop(inherited_address, None)
+    subprocess.run(isolated_network_command(command), cwd=source, env=env, check=True)
 
 
 def main():
