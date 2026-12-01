@@ -7,7 +7,8 @@ Multiple distinct boxes may encode a correct set, but are not guessed here.
 import json
 import re
 import sys
-from math_verify import parse,verify,LatexExtractionConfig
+from math_verify import LatexExtractionConfig, parse, verify
+from math_verify.errors import TimeoutException
 from scripts.training.math_verify_pilot_worker import UnclosedBoxError, boxes
 
 
@@ -41,7 +42,10 @@ def check(data):
     preds=[parse(r'\boxed{'+v+'}',extraction_config=config,extraction_mode='first_match',parsing_timeout=0) for v in values]
     if any(not p or not any(not isinstance(x,str) for x in p) for p in preds):
         return {"correct": False, "status": "unparsed_prediction"}
-    correct=all(verify(gold,p,timeout_seconds=0) for p in preds)
+    try:
+        correct = all(verify(gold, pred, timeout_seconds=0, raise_on_error=True) for pred in preds)
+    except TimeoutException:
+        return {"correct": None, "infra_error": True, "status": "verifier_timeout"}
     return {'correct':correct,'status':'equivalent' if correct else 'mismatch',
         'version':'math-verify-0.9.0+conservative-type-gate-v1',
         'process_correctness':'not_certified'}
